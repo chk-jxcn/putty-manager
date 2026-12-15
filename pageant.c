@@ -173,6 +173,7 @@ struct PageantPrivateKey {
     bool decryption_prompt_active;
     PageantKeyRequestNode blocked_requests;
     PageantClientDialogId dlgid;
+    bool moribund;       /* have we been unlinked from privkeytree? */
 };
 static tree234 *privkeytree;
 
@@ -207,23 +208,39 @@ static void failure(PageantClient *pc, PageantClientRequestId *reqid,
 static void fail_requests_for_key(PageantPrivateKey *priv, const char *reason);
 static PageantPublicKey *pageant_nth_pubkey(int ssh_version, int i);
 
-static void pk_priv_free(PageantPrivateKey *priv)
+static void pk_priv_free_private_material(PageantPrivateKey *priv)
 {
-    if (priv->base_pub)
-        strbuf_free(priv->base_pub);
     if (priv->sort.ssh_version == 1 && priv->rkey) {
         freersakey(priv->rkey);
         sfree(priv->rkey);
+        priv->rkey = NULL;
     }
     if (priv->sort.ssh_version == 2 && priv->skey) {
         ssh_key_free(priv->skey);
+        priv->skey = NULL;
     }
-    if (priv->encrypted_key_file)
+    if (priv->encrypted_key_file) {
         strbuf_free(priv->encrypted_key_file);
-    if (priv->encrypted_key_comment)
+        priv->encrypted_key_file = NULL;
+    }
+    if (priv->encrypted_key_comment) {
         sfree(priv->encrypted_key_comment);
+        priv->encrypted_key_comment = NULL;
+    }
     fail_requests_for_key(priv, "key deleted from Pageant while signing "
                           "request was pending");
+}
+
+static void pk_priv_free(PageantPrivateKey *priv)
+{
+    /* Expect no signing operations in progress, and also no active
+     * decryption prompt */
+    assert(priv->blocked_requests.next == &priv->blocked_requests);
+    assert(!priv->decryption_prompt_active);
+
+    if (priv->base_pub)
+        strbuf_free(priv->base_pub);
+    pk_priv_free_private_material(priv);
     sfree(priv);
 }
 
@@ -496,7 +513,10 @@ static void remove_pubkey_cleanup(PageantPublicKey *pub)
         PageantPrivateKey *priv = del234(privkeytree, &pub->sort.priv);
         assert(priv);
         assert(!privkey_cmpfn(&priv->sort, &pub->sort.priv));
-        pk_priv_free(priv);
+        pk_priv_free_private_material(priv);
+        priv->moribund = true;
+        if (!priv->decryption_prompt_active)
+            pk_priv_free(priv);
     }
 }
 
@@ -648,6 +668,7 @@ static void signop_unlink(PageantSignOp *so)
 static void signop_free(PageantAsyncOp *pao)
 {
     PageantSignOp *so = container_of(pao, PageantSignOp, pao);
+    signop_unlink(so);
     strbuf_free(so->data_to_sign);
     sfree(so);
 }
@@ -785,6 +806,11 @@ void pageant_passphrase_request_success(PageantClientDialogId *dlgid,
     assert(gui_request_in_progress);
     gui_request_in_progress = false;
     priv->decryption_prompt_active = false;
+
+    if (priv->moribund) {
+        pk_priv_free(priv);
+        return;
+    }
 
     if (!priv->skey) {
         const char *error;
@@ -1683,7 +1709,7 @@ void pageant_reencrypt_all(void)
 #define crGetChar(c) do                                         \
     {                                                           \
         while (len == 0) {                                      \
-            *crLine =__LINE__; return; case __LINE__:;          \
+            *crLine = __LINE__; return; case __LINE__:;         \
         }                                                       \
         len--;                                                  \
         (c) = (unsigned char)*data++;                           \
@@ -1885,7 +1911,7 @@ static int pageant_listen_accepting(Plug *plug,
         plug, struct pageant_listen_state, plug);
     struct pageant_conn_state *pc;
     const char *err;
-    SocketPeerInfo *peerinfo;
+    SocketEndpointInfo *peerinfo;
 
     pc = snew(struct pageant_conn_state);
     pc->plug.vt = &pageant_connection_plugvt;
@@ -1914,7 +1940,7 @@ static int pageant_listen_accepting(Plug *plug,
         pageant_listener_client_log(pl->plc, "c#%"SIZEu": new connection",
                                     pc->conn_index);
     }
-    sk_free_peer_info(peerinfo);
+    sk_free_endpoint_info(peerinfo);
 
     pageant_register_client(&pc->pc);
 
@@ -2673,14 +2699,14 @@ int pageant_sign(struct pageant_pubkey *key, ptrlen message, strbuf *out,
     }
 }
 
-struct pageant_pubkey *pageant_pubkey_copy(struct pageant_pubkey *key)
+struct pageant_pubkey *pageant_pubkey_copy(struct pageant_pubkey *orig)
 {
-    struct pageant_pubkey *ret = snew(struct pageant_pubkey);
-    ret->blob = strbuf_new();
-    put_data(ret->blob, key->blob->s, key->blob->len);
-    ret->comment = key->comment ? dupstr(key->comment) : NULL;
-    ret->ssh_version = key->ssh_version;
-    return ret;
+    struct pageant_pubkey *copy = snew(struct pageant_pubkey);
+    copy->blob = strbuf_new();
+    put_data(copy->blob, orig->blob->s, orig->blob->len);
+    copy->comment = orig->comment ? dupstr(orig->comment) : NULL;
+    copy->ssh_version = orig->ssh_version;
+    return copy;
 }
 
 void pageant_pubkey_free(struct pageant_pubkey *key)

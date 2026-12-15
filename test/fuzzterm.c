@@ -21,9 +21,7 @@ int main(int argc, char **argv)
 
     conf = conf_new();
     do_defaults(NULL, conf);
-    init_ucs(&ucsdata, conf_get_str(conf, CONF_line_codepage),
-             conf_get_bool(conf, CONF_utf8_override),
-             CS_NONE, conf_get_int(conf, CONF_vtmode));
+    init_ucs_generic(conf, &ucsdata);
 
     term = term_init(conf, &ucsdata, &termwin);
     term_size(term, 24, 80, 10000);
@@ -37,6 +35,8 @@ int main(int argc, char **argv)
         term_data(term, blk, len);
     }
     term_update(term);
+    term_free(term);
+    conf_free(conf);
     return 0;
 }
 
@@ -74,6 +74,7 @@ static int fuzz_char_width(TermWin *tw, int uc) { return 1; }
 static void fuzz_free_draw_ctx(TermWin *tw) {}
 static void fuzz_set_cursor_pos(TermWin *tw, int x, int y) {}
 static void fuzz_set_raw_mouse_mode(TermWin *tw, bool enable) {}
+static void fuzz_set_raw_mouse_mode_pointer(TermWin *tw, bool enable) {}
 static void fuzz_set_scrollbar(TermWin *tw, int total, int start, int page) {}
 static void fuzz_bell(TermWin *tw, int mode) {}
 static void fuzz_clip_write(
@@ -102,6 +103,7 @@ static const TermWinVtable fuzz_termwin_vt = {
     .free_draw_ctx = fuzz_free_draw_ctx,
     .set_cursor_pos = fuzz_set_cursor_pos,
     .set_raw_mouse_mode = fuzz_set_raw_mouse_mode,
+    .set_raw_mouse_mode_pointer = fuzz_set_raw_mouse_mode_pointer,
     .set_scrollbar = fuzz_set_scrollbar,
     .bell = fuzz_bell,
     .clip_write = fuzz_clip_write,
@@ -121,10 +123,7 @@ static const TermWinVtable fuzz_termwin_vt = {
 
 void ldisc_send(Ldisc *ldisc, const void *buf, int len, bool interactive) {}
 void ldisc_echoedit_update(Ldisc *ldisc) {}
-bool ldisc_has_input_buffered(Ldisc *ldisc) { return false; }
-LdiscInputToken ldisc_get_input_token(Ldisc *ldisc)
-{ unreachable("This fake ldisc never has any buffered input"); }
-void ldisc_enable_prompt_callback(Ldisc *ldisc, prompts_t *p)
+void ldisc_provide_userpass_le(Ldisc *ldisc, TermLineEditor *le)
 { unreachable("This fake ldisc should never be used for user/pass prompts"); }
 void modalfatalbox(const char *fmt, ...) { exit(0); }
 void nonfatal(const char *fmt, ...) { }
@@ -201,7 +200,7 @@ int platform_default_i(const char *name, int def)
 
 FontSpec *platform_default_fontspec(const char *name)
 {
-    return fontspec_new("");
+    return fontspec_new_default();
 }
 
 Filename *platform_default_filename(const char *name)

@@ -82,6 +82,8 @@
 #include "mpint.h"
 #include "crypto/ecc.h"
 #include "crypto/ntru.h"
+#include "crypto/mlkem.h"
+#include "test.h"
 
 static NORETURN PRINTF_LIKE(1, 2) void fatal_error(const char *p, ...)
 {
@@ -95,71 +97,6 @@ static NORETURN PRINTF_LIKE(1, 2) void fatal_error(const char *p, ...)
 }
 
 void out_of_memory(void) { fatal_error("out of memory"); }
-
-/*
- * A simple deterministic PRNG, without any of the Fortuna
- * complexities, for generating test inputs in a way that's repeatable
- * between runs of the program, even if only a subset of test cases is
- * run.
- */
-static uint64_t random_counter = 0;
-static const char *random_seedstr = NULL;
-static uint8_t random_buf[MAX_HASH_LEN];
-static size_t random_buf_limit = 0;
-static ssh_hash *random_hash;
-
-static void random_seed(const char *seedstr)
-{
-    random_seedstr = seedstr;
-    random_counter = 0;
-    random_buf_limit = 0;
-}
-
-static void random_advance_counter(void)
-{
-    ssh_hash_reset(random_hash);
-    put_asciz(random_hash, random_seedstr);
-    put_uint64(random_hash, random_counter);
-    random_counter++;
-    random_buf_limit = ssh_hash_alg(random_hash)->hlen;
-    ssh_hash_digest(random_hash, random_buf);
-}
-
-void random_read(void *vbuf, size_t size)
-{
-    assert(random_seedstr);
-    uint8_t *buf = (uint8_t *)vbuf;
-    while (size-- > 0) {
-        if (random_buf_limit == 0)
-            random_advance_counter();
-        *buf++ = random_buf[random_buf_limit--];
-    }
-}
-
-struct random_state {
-    const char *seedstr;
-    uint64_t counter;
-    size_t limit;
-    uint8_t buf[MAX_HASH_LEN];
-};
-
-static struct random_state random_get_state(void)
-{
-    struct random_state st;
-    st.seedstr = random_seedstr;
-    st.counter = random_counter;
-    st.limit = random_buf_limit;
-    memcpy(st.buf, random_buf, sizeof(st.buf));
-    return st;
-}
-
-static void random_set_state(struct random_state st)
-{
-    random_seedstr = st.seedstr;
-    random_counter = st.counter;
-    random_buf_limit = st.limit;
-    memcpy(random_buf, st.buf, sizeof(random_buf));
-}
 
 /*
  * Macro that defines a function, and also a volatile function pointer
@@ -431,6 +368,9 @@ VOLATILE_WRAPPED_DEFN(static, size_t, looplimit, (size_t x))
     X(argon2)                                   \
     X(primegen_probabilistic)                   \
     X(ntru)                                     \
+    X(mlkem512)                                 \
+    X(mlkem768)                                 \
+    X(mlkem1024)                                \
     X(rfc6979_setup)                            \
     X(rfc6979_attempt)                          \
     /* end of list */
@@ -1637,8 +1577,8 @@ static void test_primegen(const PrimeGenerationPolicy *policy)
 
     for (size_t i = 0; i < looplimit(2); i++) {
         while (true) {
-            random_advance_counter();
-            struct random_state st = random_get_state();
+            testrandom_advance_counter();
+            struct testrandom_state st = testrandom_get_state();
 
             PrimeCandidateSource *pcs = pcs_new(128);
             pcs_set_oneshot(pcs);
@@ -1649,7 +1589,7 @@ static void test_primegen(const PrimeGenerationPolicy *policy)
                 mp_copy_into(pcopy, p);
                 sfree(p);
 
-                random_set_state(st);
+                testrandom_set_state(st);
 
                 log_start();
                 PrimeCandidateSource *pcs = pcs_new(128);
@@ -1690,8 +1630,8 @@ static void test_ntru(void)
 
     for (size_t i = 0; i < looplimit(32); i++) {
         while (true) {
-            random_advance_counter();
-            struct random_state st = random_get_state();
+            testrandom_advance_counter();
+            struct testrandom_state st = testrandom_get_state();
 
             NTRUKeyPair *keypair = ntru_keygen_attempt(p, q, w);
 
@@ -1700,7 +1640,7 @@ static void test_ntru(void)
                        p*sizeof(*pubkey_orig));
                 ntru_keypair_free(keypair);
 
-                random_set_state(st);
+                testrandom_set_state(st);
 
                 log_start();
                 NTRUKeyPair *keypair = ntru_keygen_attempt(p, q, w);
@@ -1744,6 +1684,60 @@ static void test_ntru(void)
     sfree(ciphertext);
     strbuf_free(buffer);
 }
+
+static void test_mlkem(const mlkem_params *params)
+{
+    char rho[32], sigma[32], z[32], m[32], ek[1568], dk[3168], c[1568];
+    char k[32], k2[32];
+
+    /* rho is a random but public value, so side channels are allowed
+     * to reveal it (and undoubtedly will). So we don't vary it
+     * between runs. */
+    random_read(rho, 32);
+
+    for (size_t i = 0; i < looplimit(32); i++) {
+        testrandom_advance_counter();
+        random_read(sigma, 32);
+        random_read(z, 32);
+        random_read(m, 32);
+
+        log_start();
+
+        /* Every other iteration, tamper with the ciphertext so that
+         * implicit rejection occurs, because we need to test that
+         * that too is done in constant time. */
+        unsigned tampering = i & 1;
+
+        buffer_sink ek_sink[1]; buffer_sink_init(ek_sink, ek, sizeof(ek));
+        buffer_sink dk_sink[1]; buffer_sink_init(dk_sink, dk, sizeof(dk));
+        buffer_sink c_sink[1]; buffer_sink_init(c_sink, c, sizeof(c));
+        buffer_sink k_sink[1]; buffer_sink_init(k_sink, k, sizeof(k));
+        mlkem_keygen_rho_sigma(
+            BinarySink_UPCAST(ek_sink), BinarySink_UPCAST(dk_sink),
+            params, rho, sigma, z);
+        ptrlen ek_pl = make_ptrlen(ek, ek_sink->out - ek);
+        ptrlen dk_pl = make_ptrlen(dk, dk_sink->out - dk);
+        mlkem_encaps_internal(
+            BinarySink_UPCAST(c_sink), BinarySink_UPCAST(k_sink),
+            params, ek_pl, m);
+        dk[0] ^= tampering;
+        ptrlen c_pl = make_ptrlen(c, c_sink->out - c);
+        buffer_sink_init(k_sink, k2, sizeof(k2));
+        bool success = mlkem_decaps(
+            BinarySink_UPCAST(k_sink), params, dk_pl, c_pl);
+
+        log_end();
+
+        assert(success);
+        unsigned eq_expected = tampering ^ 1;
+        unsigned eq = smemeq(k, k2, 32);
+        assert(eq == eq_expected);
+    }
+}
+
+static void test_mlkem512(void) { test_mlkem(&mlkem_params_512); }
+static void test_mlkem768(void) { test_mlkem(&mlkem_params_768); }
+static void test_mlkem1024(void) { test_mlkem(&mlkem_params_1024); }
 
 static void test_rfc6979_setup(void)
 {
@@ -1821,8 +1815,13 @@ int main(int argc, char **argv)
     bool keep_outfiles = false;
     bool test_names_given = false;
 
+    /* One day, perhaps, if I ever get this test to work on Arm, we
+     * might actually _check_ DIT is enabled, and check we're sticking
+     * to the precise list of DIT-affected instructions */
+    enable_dit();
+
     memset(tests_to_run, 1, sizeof(tests_to_run));
-    random_hash = ssh_hash_new(&ssh_sha256);
+    testrandom_init();
 
     while (--argc > 0) {
         char *p = *++argv;
@@ -1904,7 +1903,7 @@ int main(int argc, char **argv)
         fflush(stdout);
 
         test_skipped = false;
-        random_seed(test->testname);
+        testrandom_seed(test->testname);
         test_basename = test->testname;
         test_index = 0;
 
@@ -1992,7 +1991,7 @@ int main(int argc, char **argv)
         }
     }
 
-    ssh_hash_free(random_hash);
+    testrandom_cleanup();
 
     if (npass == nrun) {
         printf("All tests passed\n");
