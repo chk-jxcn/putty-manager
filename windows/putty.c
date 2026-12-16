@@ -1,5 +1,6 @@
 #include "putty.h"
 #include "storage.h"
+#include "mgrlink.h"
 
 extern bool sesslist_demo_mode;
 extern Filename *dialog_box_demo_screenshot_filename;
@@ -61,6 +62,13 @@ void gui_term_process_cmdline(Conf *conf, char *cmdline)
                 arglistpos++;          /* skip next argument */
             } else if (ret == 1) {
                 continue;          /* nothing further needs doing */
+            } else if ((ret = mgr_process_param(
+                            p, nextarg ? cmdline_arg_to_str(nextarg) : NULL))
+                       != 0) {
+                if (ret == -2)
+                    cmdline_error("option \"%s\" requires an argument", p);
+                else if (ret == 2)
+                    arglistpos++;      /* skip next argument */
             } else if (!strcmp(p, "-cleanup")) {
                 /*
                  * `putty -cleanup'. Remove all registry

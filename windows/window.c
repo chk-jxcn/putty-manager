@@ -20,6 +20,7 @@
 #include "putty-rc.h"
 #include "security-api.h"
 #include "win-gui-seat.h"
+#include "mgrlink.h"
 #include "tree234.h"
 
 #ifdef NO_MULTIMON
@@ -239,6 +240,11 @@ static bool win_seat_eof(Seat *seat);
 static SeatPromptResult win_seat_get_userpass_input(Seat *seat, prompts_t *p);
 static void win_seat_notify_remote_exit(Seat *seat);
 static void win_seat_connection_fatal(Seat *seat, const char *msg);
+static void win_seat_notify_session_started(Seat *seat);
+static SeatPromptResult win_seat_confirm_ssh_host_key_mgr(
+    Seat *seat, const char *host, int port, const char *keytype,
+    char *keystr, SeatDialogText *text, HelpCtx helpctx,
+    void (*callback)(void *ctx, SeatPromptResult result), void *cbctx);
 static void win_seat_nonfatal(Seat *seat, const char *msg);
 static void win_seat_update_specials_menu(Seat *seat);
 static void win_seat_set_busy_status(Seat *seat, BusyStatus status);
@@ -253,7 +259,7 @@ static const SeatVtable win_seat_vt = {
     .sent = nullseat_sent,
     .banner = nullseat_banner_to_stderr,
     .get_userpass_input = win_seat_get_userpass_input,
-    .notify_session_started = nullseat_notify_session_started,
+    .notify_session_started = win_seat_notify_session_started,
     .notify_remote_exit = win_seat_notify_remote_exit,
     .notify_remote_disconnect = nullseat_notify_remote_disconnect,
     .connection_fatal = win_seat_connection_fatal,
@@ -261,7 +267,7 @@ static const SeatVtable win_seat_vt = {
     .update_specials_menu = win_seat_update_specials_menu,
     .get_ttymode = win_seat_get_ttymode,
     .set_busy_status = win_seat_set_busy_status,
-    .confirm_ssh_host_key = win_seat_confirm_ssh_host_key,
+    .confirm_ssh_host_key = win_seat_confirm_ssh_host_key_mgr,
     .confirm_weak_crypto_primitive = win_seat_confirm_weak_crypto_primitive,
     .confirm_weak_cached_hostkey = win_seat_confirm_weak_cached_hostkey,
     .prompt_descriptions = win_seat_prompt_descriptions,
@@ -278,6 +284,12 @@ static const SeatVtable win_seat_vt = {
     .interactive = nullseat_interactive_yes,
     .get_cursor_position = win_seat_get_cursor_position,
 };
+
+/* PuTTY Manager: the window's seat (one per process), and a flag set while
+ * the manager restarts the session: a failure to start the backend is then
+ * reported to the manager instead of a dialog + exit. */
+static WinGuiSeat *mgr_wgs;
+static bool mgr_restart_in_progress;
 
 static void start_backend(WinGuiSeat *wgs)
 {
@@ -307,6 +319,27 @@ static void start_backend(WinGuiSeat *wgs)
                             conf_dest(wgs->conf), error);
         }
         sfree(error);
+        if (mgr_restart_in_progress) {
+            /* No modal dialog (it could pop up on the user's desktop)
+             * and keep the window: report and stay in the closed state. */
+            char *crlf = dupprintf("\r\n%s\r\n", msg);
+            for (char *p = crlf; *p; p++)
+                if (*p == '\n' && p > crlf && p[-1] != '\r')
+                    *p = ' ';
+            term_data(wgs->term, crlf, strlen(crlf));
+            sfree(crlf);
+            wgs->backend = NULL;
+            wgs->session_closed = true;
+            mgr_set_state("error", msg);
+            sfree(str);
+            sfree(msg);
+            return;
+        }
+        if (mgr_report_launch_error(msg)) {
+            sfree(str);
+            sfree(msg);
+            exit(1);
+        }
         MessageBox(NULL, msg, str, MB_ICONERROR | MB_OK);
         sfree(str);
         sfree(msg);
@@ -337,6 +370,7 @@ static void start_backend(WinGuiSeat *wgs)
     }
 
     wgs->session_closed = false;
+    mgr_set_state("connecting", NULL);
 }
 
 static void close_session(void *vctx)
@@ -346,6 +380,7 @@ static void close_session(void *vctx)
     int i;
 
     wgs->session_closed = true;
+    mgr_set_state("closed", NULL);
     newtitle = dupprintf("%ls (inactive)", wgs->window_name);
     win_set_icon_title(&wgs->termwin, newtitle, DEFAULT_CODEPAGE);
     win_set_title(&wgs->termwin, newtitle, DEFAULT_CODEPAGE);
@@ -486,6 +521,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     WinGuiSeat *wgs = snew(WinGuiSeat);
     memset(wgs, 0, sizeof(*wgs));
     wgs_link(wgs);
+    mgr_wgs = wgs;
 
     wgs->seat.vt = &win_seat_vt;
     wgs->logpolicy.vt = &win_gui_logpolicy_vt;
@@ -794,8 +830,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     /*
      * Finally show the window!
      */
-    ShowWindow(wgs->term_hwnd, show);
-    SetForegroundWindow(wgs->term_hwnd);
+    mgr_start();
+    if (!mgr_show_window(wgs->term_hwnd, show)) {
+        ShowWindow(wgs->term_hwnd, show);
+        SetForegroundWindow(wgs->term_hwnd);
+    }
 
     term_set_focus(wgs->term, GetForegroundWindow() == wgs->term_hwnd);
     UpdateWindow(wgs->term_hwnd);
@@ -1177,6 +1216,7 @@ static void win_seat_connection_fatal(Seat *seat, const char *msg)
 {
     WinGuiSeat *wgs = container_of(seat, WinGuiSeat, seat);
     char *title = dupprintf("%ls (%s)", wgs->window_name, msg);
+    mgr_set_state("error", msg);
     show_mouseptr(wgs, true);
     /* Local customization: show the error in the title, no message box. */
     win_set_icon_title(&wgs->termwin, title, DEFAULT_CODEPAGE);
@@ -2107,6 +2147,11 @@ static void exit_callback(void *vctx)
 
     if (!wgs->session_closed &&
         (exitcode = backend_exitcode(wgs->backend)) >= 0) {
+        {
+            char *m = dupprintf("exit code %d", exitcode);
+            mgr_set_state("closed", exitcode == INT_MAX ? NULL : m);
+            sfree(m);
+        }
         close_on_exit = conf_get_int(wgs->conf, CONF_close_on_exit);
         /* Abnormal exits will already have set session_closed and taken
          * appropriate action. */
@@ -4835,6 +4880,7 @@ static void wintw_set_title(TermWin *tw, const char *title, int codepage)
     if (conf_get_bool(wgs->conf, CONF_win_name_always) ||
         !IsIconic(wgs->term_hwnd))
         sw_SetWindowText(wgs->term_hwnd, wgs->window_name);
+    mgr_title_changed();
 }
 
 static void wintw_set_icon_title(TermWin *tw, const char *title, int codepage)
@@ -5898,6 +5944,8 @@ static size_t win_seat_output(Seat *seat, SeatOutputType type,
                               const void *data, size_t len)
 {
     WinGuiSeat *wgs = container_of(seat, WinGuiSeat, seat);
+    if (len && conf_get_int(wgs->conf, CONF_protocol) != PROT_SSH)
+        mgr_backend_output();
     return term_data(wgs->term, data, len);
 }
 
@@ -5918,9 +5966,85 @@ static SeatPromptResult win_seat_get_userpass_input(Seat *seat, prompts_t *p)
     WinGuiSeat *wgs = container_of(seat, WinGuiSeat, seat);
     SeatPromptResult spr;
     spr = cmdline_get_passwd_input(p, &wgs->cmdline_get_passwd_state, true);
-    if (spr.kind == SPRK_INCOMPLETE)
+    if (spr.kind == SPRK_INCOMPLETE) {
+        mgr_note_prompt(p);
         spr = term_get_userpass_input(wgs->term, p);
+    }
     return spr;
+}
+
+static void win_seat_notify_session_started(Seat *seat)
+{
+    mgr_set_state("connected", NULL);
+}
+
+static SeatPromptResult win_seat_confirm_ssh_host_key_mgr(
+    Seat *seat, const char *host, int port, const char *keytype,
+    char *keystr, SeatDialogText *text, HelpCtx helpctx,
+    void (*callback)(void *ctx, SeatPromptResult result), void *cbctx)
+{
+    int decision = mgr_hostkey_decision(host, port, keytype, keystr);
+    if (decision == 1) {
+        store_host_key(seat, host, port, keytype, keystr);
+        return SPR_OK;
+    } else if (decision == 2) {
+        return SPR_OK;
+    }
+    mgr_set_state("hostkey", "waiting for host key confirmation dialog");
+    SeatPromptResult spr = win_seat_confirm_ssh_host_key(
+        seat, host, port, keytype, keystr, text, helpctx, callback, cbctx);
+    mgr_set_state("connecting", NULL);
+    return spr;
+}
+
+/* ----------------------------------------------------------------------
+ * Accessors used by mgrlink.c
+ */
+HWND mgrhost_hwnd(void) { return mgr_wgs->term_hwnd; }
+Terminal *mgrhost_term(void) { return mgr_wgs->term; }
+Backend *mgrhost_backend(void) { return mgr_wgs->backend; }
+Conf *mgrhost_conf(void) { return mgr_wgs->conf; }
+bool mgrhost_session_closed(void) { return mgr_wgs->session_closed; }
+char *mgrhost_title_utf8(void)
+{
+    return encode_wide_string_as_utf8(
+        mgr_wgs->window_name ? mgr_wgs->window_name : L"");
+}
+void mgrhost_request_resize(int cols, int rows)
+{
+    if (cols < 10 || rows < 3 || cols > 1000 || rows > 1000)
+        return;
+    if (IsZoomed(mgr_wgs->term_hwnd))
+        ShowWindow(mgr_wgs->term_hwnd, SW_RESTORE);
+    wintw_request_resize(&mgr_wgs->termwin, cols, rows);
+}
+void mgrhost_close(void)
+{
+    PostQuitMessage(0);
+}
+void mgrhost_eventlog(const char *msg)
+{
+    lp_eventlog(&mgr_wgs->logpolicy, msg);
+}
+void mgrhost_disconnect(void)
+{
+    if (mgr_wgs->backend)
+        close_session(mgr_wgs);
+}
+void mgrhost_restart(bool force)
+{
+    WinGuiSeat *wgs = mgr_wgs;
+    if (wgs->backend) {
+        if (!force)
+            return;
+        close_session(wgs);
+    }
+    lp_eventlog(&wgs->logpolicy,
+                "----- Session restarted by PuTTY Manager -----");
+    term_pwron(wgs->term, false);
+    mgr_restart_in_progress = true;
+    start_backend(wgs);
+    mgr_restart_in_progress = false;
 }
 
 static void win_seat_set_trust_status(Seat *seat, bool trusted)

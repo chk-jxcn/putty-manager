@@ -2521,6 +2521,22 @@ void setup_config_box(struct controlbox *b, bool midsession,
         }
 
         /*
+         * A sub-panel Connection/PuTTY Manager: where this window
+         * registers with puttymgr.
+         */
+        ctrl_settitle(b, "Connection/PuTTY Manager",
+                      "Options controlling the link to PuTTY Manager");
+        s = ctrl_getset(b, "Connection/PuTTY Manager", "puttymgr",
+                        "PuTTY Manager link");
+        ctrl_editbox(s, "Manager URL", 'u', 100, HELPCTX(no_help),
+                     conf_editbox_handler, I(CONF_mgr_url), ED_STR);
+        ctrl_text(s, "Format: pmgr://token@127.0.0.1:8766 (copy it from "
+                  "the manager's tray menu or web Settings).",
+                  HELPCTX(no_help));
+        ctrl_text(s, "Leave empty to use config\\link.txt in the folder "
+                  "above putty.exe's folder.", HELPCTX(no_help));
+
+        /*
          * A sub-panel Connection/Data, containing options that
          * decide on data to send to the server.
          */

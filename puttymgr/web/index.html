@@ -1,0 +1,1156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PuTTY Manager</title>
+<style>
+:root {
+  --bg: #f4f5f7; --panel: #ffffff; --panel2: #f9fafb; --border: #e3e5e8;
+  --text: #1d2228; --muted: #6b7380; --accent: #2f6fde; --accent-soft: #e6eefc;
+  --ok: #1f9d55; --warn: #c98a00; --bad: #d64545; --off: #9aa1ab;
+  --term-bg: #0f1216; --shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 16px rgba(0,0,0,.05);
+  --mono: "Cascadia Mono", "Cascadia Code", Consolas, "Sarasa Mono SC", "Microsoft YaHei Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #111418; --panel: #181c21; --panel2: #1d2228; --border: #2a3038;
+    --text: #e4e7eb; --muted: #8d96a3; --accent: #5b92f0; --accent-soft: #1d2a40;
+    --shadow: 0 1px 2px rgba(0,0,0,.3);
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #111418; --panel: #181c21; --panel2: #1d2228; --border: #2a3038;
+  --text: #e4e7eb; --muted: #8d96a3; --accent: #5b92f0; --accent-soft: #1d2a40;
+  --shadow: 0 1px 2px rgba(0,0,0,.3);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--text); font: 14px/1.45 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; border: 1px solid var(--border); background: var(--panel); border-radius: 7px; padding: 5px 11px; }
+button:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger:hover { border-color: var(--bad); color: var(--bad); }
+button:disabled { opacity: .45; cursor: default; }
+input, select, textarea { background: var(--panel); border: 1px solid var(--border); border-radius: 7px; padding: 6px 9px; outline: none; }
+input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+
+.app { display: grid; grid-template-rows: 52px auto auto 1fr; height: 100vh; }
+header { display: flex; align-items: center; gap: 14px; padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--border); }
+header h1 { font-size: 16px; margin: 0; font-weight: 600; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+header h1 .logo { width: 22px; height: 22px; border-radius: 6px; background: var(--accent); color: #fff; display: grid; place-items: center; font: 600 12px var(--mono); }
+.spacer { flex: 1; }
+.desks { display: flex; gap: 4px; align-items: center; color: var(--muted); font-size: 12px; }
+.desk { min-width: 24px; height: 22px; padding: 0 6px; border-radius: 5px; border: 1px solid var(--border); display: grid; place-items: center; font-size: 12px; }
+.desk.cur { background: var(--accent); color: #fff; border-color: var(--accent); }
+.conn { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--off); flex: none; }
+.dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
+
+.main { display: grid; grid-template-columns: 300px 1fr; min-height: 0; }
+aside { border-right: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+.filter { padding: 10px; border-bottom: 1px solid var(--border); display: flex; gap: 6px; }
+.filter input { flex: 1; min-width: 0; }
+.list { overflow: auto; flex: 1; padding: 6px; }
+.item { padding: 9px 10px; border-radius: 8px; cursor: pointer; display: grid; grid-template-columns: auto auto 1fr auto; gap: 2px 9px; align-items: center; border: 1px solid transparent; }
+.item .sw { grid-row: 1 / 3; }
+.item:hover { background: var(--panel2); }
+.item.sel { background: var(--accent-soft); border-color: var(--accent); }
+.item .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .s { grid-column: 3 / 5; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item.offline { opacity: .55; }
+.sw { position: relative; display: inline-block; width: 30px; height: 17px; flex: none; cursor: pointer; }
+.sw input { opacity: 0; width: 0; height: 0; position: absolute; }
+.sw span { position: absolute; inset: 0; border-radius: 17px; background: var(--off); transition: background .15s; }
+.sw span::before { content: ""; position: absolute; width: 13px; height: 13px; left: 2px; top: 2px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.sw input:checked + span { background: var(--ok); }
+.sw input:checked + span::before { transform: translateX(13px); }
+.sw input:disabled + span { opacity: .5; cursor: default; }
+.badge.ask { border-color: var(--warn); color: var(--warn); }
+dialog.xwide { width: min(1180px, calc(100vw - 32px)); }
+dialog.xwide form { max-height: calc(100vh - 60px); overflow: auto; }
+.afilters { display: grid; grid-template-columns: 1.6fr 1.1fr 1.3fr 1.3fr 1.6fr auto; gap: 8px; align-items: end; margin-bottom: 10px; }
+.afilters label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+.afilters input { min-width: 0; }
+.asum { color: var(--muted); font-size: 12px; margin: 4px 0 8px; }
+table.arch { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.arch th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--panel); }
+table.arch td { padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+table.arch td.nowrap { white-space: nowrap; }
+table.arch tr.m td { border-bottom: none; padding-top: 0; }
+table.arch .acts { display: flex; gap: 6px; justify-content: flex-end; }
+table.arch .acts button { padding: 3px 9px; font-size: 12px; }
+.mline { font: 12px/1.45 var(--mono); color: var(--muted); white-space: pre-wrap; word-break: break-all; }
+.mline a { color: var(--accent); text-decoration: none; margin-right: 6px; }
+.mline a:hover { text-decoration: underline; }
+.mline b { color: var(--text); background: var(--accent-soft); font-weight: 600; }
+@media (max-width: 900px) { .afilters { grid-template-columns: 1fr 1fr; } }
+.rolebar { background: var(--accent-soft); border-bottom: 1px solid var(--accent); padding: 6px 16px; font-size: 13px; }
+.badge { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--panel2); border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+.empty { color: var(--muted); padding: 30px 16px; text-align: center; font-size: 13px; }
+
+section.view { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.bar { display: flex; flex-direction: column; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--panel); }
+.titlerow { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.titlerow .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* One fixed row of controls: always the same buttons in the same place;
+   the ones that do not apply are disabled, never hidden. */
+.toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; overflow-x: auto; }
+.toolbar > * { flex: none; }
+.toolbar .sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; }
+.bar .title { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40vw; }
+.bar .meta { color: var(--muted); font-size: 12px; }
+.tabs { display: flex; gap: 2px; padding: 0 14px; background: var(--panel); border-bottom: 1px solid var(--border); }
+.tab { padding: 8px 12px; border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); }
+.tab.on { color: var(--text); border-bottom-color: var(--accent); }
+.pane { flex: 1; min-height: 0; overflow: auto; padding: 14px; }
+.hidden { display: none !important; }
+
+.termwrap { position: relative; background: var(--term-bg); border-radius: 10px; padding: 10px 12px; box-shadow: var(--shadow); overflow: auto; outline: none; width: fit-content; max-width: 100%; }
+.termwrap.focus { box-shadow: 0 0 0 2px var(--accent); }
+/* The terminal is drawn at the PuTTY window's size (cols x rows),
+   whatever it shows: --cols / --rows are set from the session. */
+.term { font: 14px/1.25 var(--mono); white-space: pre; color: #ccc; display: block; width: calc(var(--cols, 80) * 1ch); min-height: calc(var(--rows, 24) * 1.25em); overflow: hidden; }
+.termmsg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; color: #d7dbe0; background: rgba(15, 18, 22, .62); border-radius: 10px; white-space: normal; font-size: 13px; line-height: 1.6; }
+.termmsg .box { max-width: 460px; }
+.termmsg button { margin-top: 10px; }
+.term .ln { height: 1.25em; }
+.term .cur { outline: 1px solid #ddd; }
+.termwrap.focus .term .cur { background: #e8e8e8 !important; color: #111 !important; outline: none; }
+.term .ul { text-decoration: underline; } .term .st { text-decoration: line-through; } .term .dim { opacity: .6; } .term .b { font-weight: 700; }
+.ime { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none; }
+.termhint { position: absolute; right: 12px; top: 8px; font-size: 11px; color: #8a929c; pointer-events: none; }
+.keys { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.keys button { font: 12px var(--mono); padding: 4px 9px; }
+.sendrow { display: flex; gap: 8px; }
+.sendrow input { flex: 1; font-family: var(--mono); }
+.status { color: var(--muted); font-size: 12px; margin-top: 8px; min-height: 18px; }
+
+pre.log { font: 13px/1.4 var(--mono); background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin: 0; white-space: pre-wrap; word-break: break-all; min-height: 100%; }
+.api pre { font: 12px/1.5 var(--mono); background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; overflow: auto; position: relative; }
+.api h3 { font-size: 14px; margin: 18px 0 6px; }
+.api p { color: var(--muted); margin: 4px 0; }
+.kv { display: grid; grid-template-columns: 140px 1fr; gap: 4px 12px; font-size: 13px; }
+.kv div:nth-child(odd) { color: var(--muted); }
+
+dialog { border: 1px solid var(--border); border-radius: 12px; padding: 0; background: var(--panel); color: var(--text); width: min(560px, calc(100vw - 32px)); box-shadow: 0 20px 60px rgba(0,0,0,.25); }
+dialog::backdrop { background: rgba(0,0,0,.35); }
+dialog form { padding: 18px 20px; }
+dialog h2 { margin: 0 0 14px; font-size: 17px; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+.grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.grid label.full { grid-column: 1 / 3; }
+.grid label.chk { flex-direction: row; align-items: center; gap: 8px; color: var(--text); font-size: 13px; }
+.actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.err { color: var(--bad); font-size: 13px; margin-top: 8px; white-space: pre-wrap; }
+.welcome { max-width: 640px; margin: 40px auto; color: var(--muted); }
+.welcome h2 { color: var(--text); }
+.welcome code { font-family: var(--mono); background: var(--panel); border: 1px solid var(--border); padding: 1px 5px; border-radius: 4px; }
+
+dialog.wide { width: min(780px, calc(100vw - 32px)); }
+dialog.wide form { max-height: calc(100vh - 80px); overflow: auto; }
+.set h3 { font-size: 13px; margin: 18px 0 8px; color: var(--muted); text-transform: none; letter-spacing: .02em; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+.set h3:first-child { margin-top: 0; }
+.setrow { display: grid; grid-template-columns: 190px 1fr; gap: 4px 14px; padding: 7px 0; align-items: start; }
+.setrow .sl { padding-top: 6px; font-size: 13px; }
+.setrow .sc { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.setrow .sc .ctl { display: flex; align-items: center; gap: 8px; }
+.setrow .sc input[type=text] { width: 100%; }
+.setrow .sc input.mono { font-family: var(--mono); font-size: 13px; }
+.setrow .sc input[type=number] { width: 130px; }
+.setrow .sc input[type=checkbox] { width: 16px; height: 16px; margin: 7px 0; }
+.setrow .sh { color: var(--muted); font-size: 12px; }
+.setrow.changed .sl { color: var(--accent); }
+.setrow.changed .sl::after { content: " •"; }
+.notice { background: var(--accent-soft); border: 1px solid var(--accent); border-radius: 8px; padding: 8px 12px; font-size: 13px; margin-bottom: 12px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.notice.warn { background: transparent; border-color: var(--warn); }
+.ok-msg { color: var(--ok); font-size: 13px; margin-top: 8px; }
+.stats { color: var(--muted); font-size: 12px; margin: -2px 0 6px; }
+code.tok { font-family: var(--mono); font-size: 13px; background: var(--panel2); border: 1px solid var(--border); border-radius: 5px; padding: 3px 7px; word-break: break-all; }
+
+@media (max-width: 760px) {
+  .setrow { grid-template-columns: 1fr; }
+  .main { grid-template-columns: 1fr; grid-template-rows: 200px 1fr; }
+  aside { border-right: none; border-bottom: 1px solid var(--border); }
+  .desks { display: none; }
+  .grid { grid-template-columns: 1fr; } .grid label.full { grid-column: 1; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1><span class="logo">&gt;_</span> PuTTY Manager</h1>
+    <div class="desks" id="desks" title="Windows virtual desktops"></div>
+    <div class="spacer"></div>
+    <div class="conn"><span class="dot" id="connDot"></span><span id="connText">Connecting...</span></div>
+    <button id="archBtn" title="Exited sessions: search and reconnect">Archive</button>
+    <button id="setBtn" title="Settings (logs, default desktop, agent defaults...)">⚙ Settings</button>
+    <button id="themeBtn" title="Toggle theme">◐</button>
+    <button class="primary" id="newBtn">＋ New connection</button>
+  </header>
+  <div class="rolebar hidden" id="rolebar"></div>
+  <div class="rolebar hidden" id="unlinkedbar" style="border-color:var(--warn);background:transparent"></div>
+  <div class="main">
+    <aside>
+      <div class="filter">
+        <input id="filter" placeholder="Filter by host / user / name">
+      </div>
+      <div class="list" id="list"></div>
+    </aside>
+    <section class="view">
+      <div id="noSel" class="pane"><div class="welcome">
+        <h2>No session selected</h2>
+        <p>Every PuTTY window appears on the left once it connects. Use “New connection” to open a window, optionally on another virtual desktop so your current work is not disturbed.</p>
+        <p>Agent guide: <a href="/api/docs" target="_blank">/api/docs</a> · MCP endpoint: <code>/mcp</code></p>
+      </div></div>
+      <div id="sel" class="hidden" style="display:flex;flex-direction:column;min-height:0;flex:1">
+        <div class="bar">
+          <div class="titlerow">
+            <span class="dot" id="sDot"></span>
+            <span class="title" id="sTitle"></span>
+            <span class="meta" id="sMeta"></span>
+          </div>
+          <div class="toolbar">
+            <button id="reconBtn" title="Reconnect under the same session id">↻ Reconnect</button>
+            <button id="discBtn" title="Drop the connection but keep the PuTTY window">Disconnect</button>
+            <span class="sep"></span>
+            <button id="focusBtn" title="Switch to the window's desktop and activate it">Show window</button>
+            <select id="moveSel" title="Move to virtual desktop"></select>
+            <button id="minBtn">Minimize</button>
+            <span class="sep"></span>
+            <button id="saveBtn" title="Download the full output (plain text)">Save output</button>
+            <span class="sep"></span>
+            <button id="upBtn" title="Send files to the remote host (runs rz there)">Upload…</button>
+            <button id="downBtn" title="Fetch files from the remote host (runs sz there)">Download…</button>
+            <input type="file" id="upInput" multiple class="hidden">
+            <div class="spacer"></div>
+            <button class="danger" id="closeBtn" title="Close the PuTTY window">Close</button>
+          </div>
+        </div>
+        <div class="tabs">
+          <button class="tab on" data-tab="term">Terminal</button>
+          <button class="tab" data-tab="log">Output log</button>
+          <button class="tab" data-tab="info">Details / API</button>
+        </div>
+        <div class="pane" id="tab-term">
+          <div class="termwrap" id="termwrap" tabindex="0">
+            <textarea class="ime" id="ime" autocomplete="off" spellcheck="false"></textarea>
+            <div class="termhint" id="termhint">Click here to type directly</div>
+            <div class="term" id="term"></div>
+            <div class="termmsg hidden" id="termmsg"></div>
+          </div>
+          <div class="keys" id="keys"></div>
+          <div class="sendrow">
+            <input id="lineInput" placeholder="Type a command; Enter sends it (with Enter)">
+            <button id="sendBtn" class="primary">Send</button>
+          </div>
+          <div class="status" id="status"></div>
+        </div>
+        <div class="pane hidden" id="tab-log"><pre class="log" id="log"></pre></div>
+        <div class="pane hidden api" id="tab-info"></div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<dialog id="newDlg">
+  <form method="dialog" id="newForm">
+    <h2>New PuTTY connection</h2>
+    <div class="grid">
+      <label class="full">Saved session (optional)<select name="saved_session" id="savedSel"><option value="">— none —</option></select></label>
+      <label>Host<input name="host" placeholder="192.168.1.10 or COM3"></label>
+      <label>Protocol<select name="protocol"><option>ssh</option><option>telnet</option><option>serial</option><option>raw</option><option>rlogin</option></select></label>
+      <label>Port<input name="port" type="number" placeholder="default"></label>
+      <label>Name (optional)<input name="name" placeholder="e.g. web01"></label>
+      <label>Username<input name="username" autocomplete="off"></label>
+      <label>Password (leave empty to type it yourself)<input name="password" type="password" autocomplete="new-password"></label>
+      <label>Desktop<select name="desktop" id="deskSel"></select></label>
+      <label>Host key<select name="hostkey"><option value="accept-new">Trust on first use</option><option value="prompt">Ask in a dialog</option><option value="accept-any">Accept any (insecure)</option></select></label>
+      <label class="full" id="serRow">Serial settings<input name="serial_config" placeholder="115200,8,n,1,N"></label>
+      <label class="chk full"><input type="checkbox" name="activate"> Bring to front after opening (takes focus)</label>
+      <label class="chk full"><input type="checkbox" name="wait_connected" checked> Wait until logged in</label>
+      <label class="chk full"><input type="checkbox" name="agent_control"> Allow agents to control this window without asking</label>
+    </div>
+    <div class="err" id="newErr"></div>
+    <div class="actions">
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button class="primary" id="newGo" value="ok">Connect</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="setDlg" class="wide">
+  <form method="dialog" id="setForm">
+    <h2>Settings</h2>
+    <div id="setNotice"></div>
+    <div class="set" id="setBody"></div>
+    <div class="err" id="setErr"></div>
+    <div class="ok-msg" id="setMsg"></div>
+    <div class="actions">
+      <span class="stats" id="setPath" style="margin:0 auto 0 0;align-self:center"></span>
+      <button type="button" id="setDefaults" title="Fill in the default values (applied when you save)">Defaults</button>
+      <button value="cancel" formnovalidate>Close</button>
+      <button class="primary" id="setSave" value="save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="archDlg" class="xwide">
+  <form method="dialog" id="archForm">
+    <h2>Archive</h2>
+    <div class="afilters">
+      <label>Search<input id="aQ" placeholder="id, name, host, user, title"></label>
+      <label>Host / IP<input id="aHost" placeholder="192.168."></label>
+      <label>From<input id="aFrom" type="datetime-local"></label>
+      <label>To<input id="aTo" type="datetime-local"></label>
+      <label>Log contains<input id="aText" placeholder="text in the session log"></label>
+      <button class="primary" id="aGo" value="search">Search</button>
+    </div>
+    <div class="asum" id="aSum"></div>
+    <div class="err" id="aErr"></div>
+    <table class="arch"><thead><tr>
+      <th title="Allow agents to use this session">Agents</th><th>ID</th><th>Name</th><th>Target</th><th>Started</th><th>Ended</th><th>Log</th><th></th>
+    </tr></thead><tbody id="aBody"></tbody></table>
+    <div class="actions"><button type="button" id="aClear">Clear filters</button><button value="cancel" formnovalidate>Close</button></div>
+  </form>
+</dialog>
+
+<dialog id="downDlg">
+  <form method="dialog" id="downForm">
+    <h2>Download files</h2>
+    <p style="color:var(--muted);margin-top:0">Remote paths, one per line (absolute, or relative to the shell's current directory). The remote host needs <code>sz</code> (lrzsz).</p>
+    <textarea id="downPaths" rows="4" style="width:100%;font-family:var(--mono)" placeholder="/var/log/syslog"></textarea>
+    <div class="err" id="downErr"></div>
+    <div class="ok-msg" id="downMsg"></div>
+    <div class="actions"><button value="cancel" formnovalidate>Close</button><button class="primary" id="downGo" value="ok">Download</button></div>
+  </form>
+</dialog>
+
+<dialog id="tokDlg">
+  <form method="dialog" id="tokForm">
+    <h2>Enter API token</h2>
+    <p style="color:var(--muted);margin-top:0">Open the web UI from the PuTTY Manager tray icon (it signs you in), or paste <code>web_token</code> from config.json. The agent API token also works, but then agent rules apply and you cannot change agent control.</p>
+    <input id="tokInput" style="width:100%" placeholder="token" autocomplete="off">
+    <div class="err" id="tokErr"></div>
+    <div class="actions"><button class="primary" value="ok">OK</button></div>
+  </form>
+</dialog>
+
+<script>
+(() => {
+'use strict';
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+
+// ---------------- token ----------------
+let token = '';
+const url = new URL(location.href);
+if (url.searchParams.get('token')) {
+  token = url.searchParams.get('token');
+  store.set('pmgr_wtoken', token);
+  url.searchParams.delete('token');
+  history.replaceState(null, '', url.pathname + url.search + url.hash);
+} else {
+  token = store.get('pmgr_wtoken') || '';
+}
+
+const theme = store.get('pmgr_theme');
+if (theme) document.documentElement.dataset.theme = theme;
+$('themeBtn').onclick = () => {
+  const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+  const cur = document.documentElement.dataset.theme || (dark ? 'dark' : 'light');
+  const next = cur === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  store.set('pmgr_theme', next);
+};
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method, headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (res.status === 401) { askToken(); throw new Error('invalid token'); }
+  const txt = await res.text();
+  let data; try { data = JSON.parse(txt); } catch { data = txt; }
+  if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+  return data;
+}
+
+function askToken(msg) {
+  const d = $('tokDlg');
+  if (d.open) return;
+  $('tokErr').textContent = msg || '';
+  $('tokInput').value = token;
+  d.showModal();
+}
+$('tokForm').addEventListener('submit', () => {
+  token = $('tokInput').value.trim();
+  store.set('pmgr_wtoken', token);
+  whoami().then(() => { connectEvents(); showSel(); });
+});
+
+// ---------------- state ----------------
+let sessions = [];
+let desktops = [];
+let selId = (location.hash.length > 1 ? decodeURIComponent(location.hash.slice(1)) : '') || store.get('pmgr_sel') || '';
+let es = null;
+
+function stateDot(s) {
+  if (!s.online) return '';
+  if (s.state === 'connected') return 'ok';
+  if (s.state === 'error' || s.state === 'closed') return 'bad';
+  return 'warn';
+}
+const stateText = {
+  connecting: 'connecting', auth: 'waiting for login', connected: 'connected', hostkey: 'host key prompt',
+  error: 'error', closed: 'disconnected', exited: 'window closed',
+};
+function target(s) {
+  let t = s.host || '';
+  if (s.user) t = s.user + '@' + t;
+  if (s.port && !['serial'].includes(s.proto)) t += ':' + s.port;
+  return t;
+}
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function ago(t) {
+  if (!t) return '';
+  const s = Math.max(0, (Date.now() - new Date(t).getTime()) / 1000);
+  if (s < 60) return Math.floor(s) + 's ago';
+  if (s < 3600) return Math.floor(s / 60) + ' min ago';
+  if (s < 86400) return Math.floor(s / 3600) + ' h ago';
+  return Math.floor(s / 86400) + ' d ago';
+}
+
+function renderList() {
+  const f = $('filter').value.trim().toLowerCase();
+  // Exited sessions live in the archive (Archive button).
+  const items = sessions.filter(s => s.online &&
+    (!f || [s.id, s.name, s.host, s.user, s.title].join(' ').toLowerCase().includes(f)));
+  const list = $('list');
+  if (!items.length) {
+    list.innerHTML = `<div class="empty">${sessions.some(s => s.online) ? 'No matching sessions' : 'No live sessions<br>Open any PuTTY window or click “New connection”.<br>Exited sessions are in the Archive.'}</div>`;
+    return;
+  }
+  list.innerHTML = items.map(s => `
+    <div class="item ${s.id === selId ? 'sel' : ''} ${s.online ? '' : 'offline'}" data-id="${esc(s.id)}">
+      <label class="sw" title="${s.agent_control ? 'Agents may control this session' : 'Agents must ask (PuTTY shows a dialog)'}"><input type="checkbox" data-ac="${esc(s.id)}" ${s.agent_control ? 'checked' : ''} ${role === 'user' ? '' : 'disabled'}><span></span></label>
+      <span class="dot ${stateDot(s)}"></span>
+      <span class="t">${esc(s.name || target(s) || s.title)}</span>
+      <span>${s.asking_user ? '<span class="badge ask" title="PuTTY is asking the user to allow an agent">asking</span> ' : ''}${s.desktop ? `<span class="badge" title="Virtual desktop">desktop ${s.desktop}</span>` : ''} <span class="badge">${esc(s.id)}</span></span>
+      <span class="s">${esc(s.proto)} · ${esc(s.name ? target(s) : (stateText[s.state] || s.state))}${s.name ? ' · ' + esc(stateText[s.state] || s.state) : ''}</span>
+    </div>`).join('');
+}
+$('list').addEventListener('click', e => {
+  if (e.target.closest('.sw')) return; // the switch, not a selection
+  const it = e.target.closest('.item');
+  if (it) select(it.dataset.id);
+});
+$('list').addEventListener('change', async e => {
+  const id = e.target.dataset.ac;
+  if (!id) return;
+  const on = e.target.checked;
+  try {
+    await api('PATCH', `/api/sessions/${encodeURIComponent(id)}`, { agent_control: on });
+    setStatus(on ? `Agents may now control ${id}` : `Agents must ask before using ${id}`);
+  } catch (err) {
+    e.target.checked = !on;
+    setStatus(err.message, true);
+  }
+});
+
+// ---------------- who am I ----------------
+let role = '';
+async function whoami() {
+  try {
+    const c = await api('GET', '/api/whoami');
+    role = c.Role;
+    $('rolebar').classList.toggle('hidden', role === 'user');
+    $('rolebar').textContent = 'This page is signed in with the agent API token: agent rules apply and agent-control switches are locked. Open the web UI from the tray icon to sign in as yourself.';
+    renderList();
+  } catch {}
+}
+$('filter').oninput = renderList;
+
+function renderDesktops() {
+  $('desks').innerHTML = 'Desktops ' + desktops.map(d =>
+    `<span class="desk ${d.current ? 'cur' : ''}" title="${esc(d.name)}">${d.index}</span>`).join('');
+  const opts = desktops.map(d => `<option value="${d.index}">${esc(d.name)}${d.current ? ' (current)' : ''}</option>`).join('');
+  const prev = $('deskSel').value;
+  $('deskSel').innerHTML = `<option value="0">Default (from settings)</option><option value="-1">My current desktop</option>` + opts +
+    `<option value="${desktops.length + 1}">New desktop ${desktops.length + 1}</option>`;
+  $('deskSel').value = $('deskSel').dataset.touched ? prev : '0';
+  $('moveSel').innerHTML = `<option value="">Move to desktop...</option>` + opts +
+    `<option value="${desktops.length + 1}">New desktop ${desktops.length + 1}</option>`;
+}
+$('deskSel').onchange = () => { $('deskSel').dataset.touched = '1'; };
+
+// ---------------- events ----------------
+function setConn(ok, text) {
+  $('connDot').className = 'dot ' + (ok ? 'ok' : 'bad');
+  $('connText').textContent = text;
+}
+function connectEvents() {
+  if (es) es.close();
+  if (!token) { askToken(); return; }
+  es = new EventSource('/api/events?token=' + encodeURIComponent(token));
+  es.addEventListener('sessions', e => {
+    sessions = JSON.parse(e.data) || [];
+    setConn(true, `${sessions.filter(s => s.online).length} online`);
+    renderList();
+    // Keep the selection while the session is missing: after a manager
+    // restart PuTTY windows re-register within a few seconds.
+    if (selId && !sessions.find(s => s.id === selId)) { if (shownId) showSel(); }
+    else if (selId) { if (shownId !== selId) showSel(); else updateHeader(); }
+    else if (!selId) {
+      const first = sessions.find(s => s.online);
+      if (first) select(first.id);
+    }
+  });
+  es.addEventListener('transfer', e => {
+    const t = JSON.parse(e.data);
+    if (t.session !== selId) return;
+    if (t.finished) setStatus(t.message || '', !!t.error);
+    else setStatus(`${t.kind === 'upload' ? 'Sending' : 'Receiving'} ${t.file}: ${kb(t.done)}${t.total > 0 ? ' / ' + kb(t.total) + ` (${Math.floor(t.done * 100 / t.total)}%)` : ''}`);
+  });
+  es.addEventListener('desktops', e => { desktops = JSON.parse(e.data) || []; renderDesktops(); });
+  es.addEventListener('output', e => {
+    const d = JSON.parse(e.data);
+    if (d.id === selId && currentTab === 'log') refreshLog();
+  });
+  es.onerror = async () => {
+    setConn(false, 'Lost connection to the manager, retrying...');
+    try { await api('GET', '/api/sessions'); } catch (err) { if (/token/.test(err.message)) es.close(); }
+  };
+}
+
+// ---------------- selection ----------------
+let stream = null;
+let currentTab = 'term';
+function sel() { return sessions.find(s => s.id === selId); }
+
+function select(id) {
+  selId = id;
+  store.set('pmgr_sel', id);
+  renderList();
+  showSel();
+}
+addEventListener('hashchange', () => { const h = decodeURIComponent(location.hash.slice(1)); if (h) select(h); });
+let shownId = '';
+function showSel() {
+  const s = sel();
+  shownId = s ? s.id : '';
+  $('noSel').classList.toggle('hidden', !!s);
+  $('sel').classList.toggle('hidden', !s);
+  if (stream) { stream.close(); stream = null; }
+  if (!s) return;
+  blankGrid(s);
+  termMsg('');
+  updateHeader();
+  $('log').textContent = '';
+  lastLogNext = 0;
+  if (s.online) startStream(s.id);
+  else renderOffline();
+  if (currentTab === 'log') refreshLog(true);
+  if (currentTab === 'info') renderInfo();
+}
+function updateHeader() {
+  const s = sel();
+  if (!s) return;
+  $('sDot').className = 'dot ' + stateDot(s);
+  $('sTitle').textContent = s.name ? `${s.name} — ${s.title}` : s.title;
+  $('sMeta').textContent = `${s.id} · ${s.proto} · ${target(s)} · ${stateText[s.state] || s.state}` +
+    (s.state_msg ? ` (${s.state_msg})` : '') + (s.desktop ? ` · desktop ${s.desktop}` : '') + ` · ${s.cols}×${s.rows}` +
+    (s.agent_control ? ' · agents allowed' : ' · agents must ask');
+  for (const b of ['focusBtn', 'moveSel', 'minBtn']) $(b).disabled = !s.online;
+  const down = isDown(s);
+  $('reconBtn').classList.toggle('primary', down);
+  $('reconBtn').title = down ? 'Reconnect under the same session id' : 'Drop the current connection and reconnect now (for a hung session)';
+  $('discBtn').disabled = down;
+  $('upBtn').disabled = down;
+  $('downBtn').disabled = down;
+  $('closeBtn').disabled = !s.online;
+  if (!s.online && stream) { stream.close(); stream = null; renderOffline(); }
+  if (s.online && !stream && (role === 'user' || s.agent_control)) startStream(s.id);
+  if (!lastScreen || lastScreen.id !== s.id) sizeTerm(s.cols, s.rows);
+}
+function isDown(s) { return !s.online || s.state === 'closed' || s.state === 'error'; }
+// The terminal box always has the window's size.
+function sizeTerm(cols, rows) {
+  cols = cols > 0 ? cols : 80; rows = rows > 0 ? rows : 24;
+  $('term').style.setProperty('--cols', cols);
+  $('term').style.setProperty('--rows', rows);
+}
+function blankGrid(s) {
+  sizeTerm(s.cols, s.rows);
+  $('termwrap').style.background = '';
+  $('term').innerHTML = '<div class="ln"></div>'.repeat(s.rows > 0 ? s.rows : 24);
+  lastScreen = null;
+}
+function termMsg(html) {
+  $('termmsg').innerHTML = html ? `<div class="box">${html}</div>` : '';
+  $('termmsg').classList.toggle('hidden', !html);
+}
+function renderOffline() {
+  const s = sel();
+  if (s) blankGrid(s);
+  termMsg(`The PuTTY window has closed; the session is in the Archive. Its output can still be viewed and saved.
+    <br><button class="primary" data-act="recon">↻ Reconnect</button>
+    <br><span style="opacity:.75">Reopens the window with the original parameters; the session id stays the same.</span>`);
+}
+$('termmsg').addEventListener('mousedown', e => e.stopPropagation());
+$('termmsg').addEventListener('click', e => { if (e.target.dataset.act === 'recon') reconnect(false); });
+
+// ---------------- terminal rendering ----------------
+let lastScreen = null;
+function xterm256(i) {
+  if (i < 232) {
+    i -= 16;
+    const v = [0, 95, 135, 175, 215, 255];
+    return `rgb(${v[Math.floor(i / 36)]},${v[Math.floor(i / 6) % 6]},${v[i % 6]})`;
+  }
+  const g = 8 + (i - 232) * 10;
+  return `rgb(${g},${g},${g})`;
+}
+function colour(c, pal, isFg, bold) {
+  if (c < 0) return isFg ? (bold ? pal[17] : pal[16]) : pal[18];
+  if (c >= 0x1000000) return '#' + (c & 0xffffff).toString(16).padStart(6, '0');
+  if (c < 16) return pal[(bold && isFg && c < 8) ? c + 8 : c];
+  return xterm256(c);
+}
+function renderScreen(scr) {
+  lastScreen = scr;
+  scr.id = selId;
+  const pal = scr.palette && scr.palette.length >= 22 ? scr.palette :
+    ['#000000','#bb0000','#00bb00','#bbbb00','#0000bb','#bb00bb','#00bbbb','#bbbbbb','#555555','#ff5555','#55ff55','#ffff55','#5555ff','#ff55ff','#55ffff','#ffffff','#bbbbbb','#ffffff','#000000','#555555','#000000','#00ff00'];
+  $('termwrap').style.background = pal[18];
+  let html = '';
+  const rows = (scr.runs || scr.lines.map(l => [[l, -1, -1, 0, l.length]])).slice();
+  while (rows.length < scr.rows) rows.push([]);
+  sizeTerm(scr.cols, scr.rows);
+  termMsg('');
+  for (const line of rows) {
+    html += '<div class="ln">';
+    for (const r of line) {
+      const [text, fg, bg, flags] = r;
+      const bold = flags & 1;
+      let f = colour(fg, pal, true, bold), b = colour(bg, pal, false, false);
+      if (flags & 4) [f, b] = [b, f];
+      const cls = [(flags & 2) ? 'ul' : '', (flags & 32) ? 'st' : '', (flags & 16) ? 'dim' : '', bold ? 'b' : '',
+        (flags & 64) && scr.cursor_visible ? 'cur' : ''].filter(Boolean).join(' ');
+      const style = `color:${f}` + (b !== pal[18] ? `;background:${b}` : '');
+      html += `<span class="${cls}" style="${style}">${esc(text) || ''}</span>`;
+    }
+    html += '</div>';
+  }
+  $('term').innerHTML = html;
+}
+function startStream(id) {
+  if (stream) stream.close();
+  const s = sessions.find(x => x.id === id);
+  if (role !== 'user' && s && !s.agent_control) {
+    // Signed in with the agent token: opening the stream would make PuTTY
+    // ask the user for permission. Don't; the user should sign in properly.
+    stream = null;
+    termMsg('This page is signed in with the agent API token, so viewing this session would ask you for permission in PuTTY.<br>Open the web UI from the PuTTY Manager tray icon to sign in as yourself.');
+    return;
+  }
+  stream = new EventSource(`/api/sessions/${encodeURIComponent(id)}/stream?token=${encodeURIComponent(token)}`);
+  stream.addEventListener('screen', e => { if (selId === id) renderScreen(JSON.parse(e.data)); });
+  stream.addEventListener('offline', () => { if (selId === id) renderOffline(); });
+  stream.addEventListener('error', e => { if (e.data) setStatus(JSON.parse(e.data).error, true); });
+}
+
+// ---------------- input ----------------
+let queue = [], flushing = false;
+function setStatus(t, bad) {
+  $('status').textContent = t || '';
+  $('status').style.color = bad ? 'var(--bad)' : '';
+}
+function enqueue(item) {
+  const last = queue[queue.length - 1];
+  if (item.text && last && last.text) last.text += item.text;
+  else if (item.keys && last && last.keys) last.keys.push(...item.keys);
+  else queue.push(item);
+  if (!flushing) setTimeout(flush, 15);
+}
+async function flush() {
+  if (flushing || !queue.length) return;
+  flushing = true;
+  const seq = queue; queue = [];
+  try { await api('POST', `/api/sessions/${encodeURIComponent(selId)}/input`, { seq }); setStatus(''); }
+  catch (e) { setStatus('Send failed: ' + e.message, true); }
+  flushing = false;
+  if (queue.length) flush();
+}
+const keyMap = {
+  Enter: 'Enter', Backspace: 'Backspace', Tab: 'Tab', Escape: 'Esc', ArrowUp: 'Up', ArrowDown: 'Down',
+  ArrowLeft: 'Left', ArrowRight: 'Right', Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown',
+  Insert: 'Insert', Delete: 'Delete',
+};
+const ime = $('ime'), tw = $('termwrap');
+tw.addEventListener('mousedown', () => setTimeout(() => ime.focus({ preventScroll: true }), 0));
+ime.addEventListener('focus', () => { tw.classList.add('focus'); $('termhint').textContent = 'Typing into the session · Esc is sent too'; });
+ime.addEventListener('blur', () => { tw.classList.remove('focus'); $('termhint').textContent = 'Click here to type directly'; });
+let composing = false;
+ime.addEventListener('compositionstart', () => composing = true);
+ime.addEventListener('compositionend', () => { composing = false; if (ime.value) { enqueue({ text: ime.value }); ime.value = ''; } });
+ime.addEventListener('input', () => { if (!composing && ime.value) { enqueue({ text: ime.value }); ime.value = ''; } });
+ime.addEventListener('paste', e => {
+  const t = e.clipboardData.getData('text');
+  if (t) { e.preventDefault(); enqueue({ paste: t }); }
+});
+ime.addEventListener('keydown', e => {
+  if (composing || e.isComposing) return;
+  let name = null;
+  if (/^F\d{1,2}$/.test(e.key)) name = e.key;
+  else if (keyMap[e.key]) name = keyMap[e.key];
+  else if ((e.ctrlKey || e.altKey) && e.key.length === 1) {
+    if (e.ctrlKey && (e.key === 'v' || e.key === 'V') && !e.altKey) return; // let paste happen
+    name = e.key;
+  }
+  if (!name) return;
+  if (e.shiftKey && name.length > 1) name = 'Shift-' + name;
+  if (e.altKey) name = 'Alt-' + name;
+  if (e.ctrlKey) name = 'Ctrl-' + name;
+  e.preventDefault();
+  enqueue({ keys: [name] });
+});
+
+const quick = [['Ctrl-C','Ctrl-C'],['Ctrl-D','Ctrl-D'],['Ctrl-Z','Ctrl-Z'],['Tab','Tab'],['Esc','Esc'],['↑','Up'],['↓','Down'],['←','Left'],['→','Right'],['Enter','Enter'],['PgUp','PageUp'],['PgDn','PageDown'],['Ctrl-L','Ctrl-L']];
+$('keys').innerHTML = quick.map(([l, k]) => `<button data-k="${k}">${l}</button>`).join('');
+$('keys').onclick = e => { const k = e.target.dataset.k; if (k) enqueue({ keys: [k] }); };
+function sendLine() {
+  const v = $('lineInput').value;
+  enqueue(v ? { line: v } : { keys: ['Enter'] });
+  $('lineInput').value = '';
+}
+$('sendBtn').onclick = sendLine;
+$('lineInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); sendLine(); } });
+
+// ---------------- actions ----------------
+async function win(action, desktop) {
+  try {
+    const r = await api('POST', `/api/sessions/${encodeURIComponent(selId)}/window`, { action, desktop });
+    setStatus(action === 'desktop' ? `Moved to desktop ${r.window.desktop} (your desktop was not switched)` : '');
+  } catch (e) { setStatus(e.message, true); }
+}
+const waitedText = (w) => !w ? '' :
+  w.startsWith('waiting for login input') ? w + ' (you can type in the terminal)' : w;
+async function reconnect(force) {
+  const s = sel();
+  if (!s) return;
+  if (force && !confirm(`Session ${s.name || target(s)} is still connected. Drop the connection and reconnect?`)) return;
+  $('reconBtn').disabled = true;
+  setStatus('Reconnecting...');
+  try {
+    const r = await api('POST', `/api/sessions/${encodeURIComponent(s.id)}/reconnect`, { force: !!force });
+    const how = r.method === 'restart' ? 'Reconnected in the same window' : 'Reopened the window with the original parameters';
+    const bad = r.waited && r.waited !== 'connected' && !r.waited.startsWith('waiting for login');
+    setStatus(`${how}${r.waited ? ': ' + waitedText(r.waited) : ''}${r.login && r.login !== 'ok' ? '; auto-login: ' + r.login : ''}`, bad);
+  } catch (e) { setStatus('Reconnect failed: ' + e.message, true); }
+  $('reconBtn').disabled = false;
+}
+$('reconBtn').onclick = () => { const s = sel(); if (s) reconnect(!isDown(s)); };
+$('discBtn').onclick = async () => {
+  const s = sel();
+  if (!s || !confirm(`Disconnect ${s.name || target(s)}? The window stays open and can be reconnected later.`)) return;
+  try { await api('POST', `/api/sessions/${encodeURIComponent(s.id)}/disconnect`); setStatus('Disconnected (window kept)'); }
+  catch (e) { setStatus(e.message, true); }
+};
+$('focusBtn').onclick = () => win('focus');
+$('minBtn').onclick = () => win('minimize');
+$('moveSel').onchange = () => { const v = +$('moveSel').value; $('moveSel').value = ''; if (v) win('desktop', v); };
+$('saveBtn').onclick = () => {
+  const a = document.createElement('a');
+  a.href = `/api/sessions/${encodeURIComponent(selId)}/log?token=${encodeURIComponent(token)}`;
+  a.click();
+};
+$('closeBtn').onclick = async () => {
+  const s = sel();
+  if (!s) return;
+  if (s.online && !confirm(`Close session ${s.name || target(s)}? The PuTTY window will be closed.`)) return;
+  try { await api('DELETE', `/api/sessions/${encodeURIComponent(selId)}${s.online ? '' : '?remove=1'}`); }
+  catch (e) { setStatus(e.message, true); }
+};
+
+// tabs
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
+  currentTab = t.dataset.tab;
+  for (const n of ['term', 'log', 'info']) $('tab-' + n).classList.toggle('hidden', n !== currentTab);
+  if (currentTab === 'log') refreshLog(true);
+  if (currentTab === 'info') renderInfo();
+  // Clicking "Terminal" puts the keyboard focus into the terminal.
+  if (currentTab === 'term') setTimeout(() => $('ime').focus({ preventScroll: true }), 0);
+});
+
+let lastLogNext = 0, logBusy = false;
+async function refreshLog(reset) {
+  if (logBusy || !selId) return;
+  logBusy = true;
+  try {
+    if (reset) { lastLogNext = 0; $('log').textContent = ''; }
+    const r = await api('GET', `/api/sessions/${encodeURIComponent(selId)}/output?since=${reset ? -200000 : lastLogNext}`);
+    const pane = $('tab-log');
+    const atBottom = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 30;
+    $('log').textContent += r.text;
+    lastLogNext = r.next;
+    if (atBottom || reset) pane.scrollTop = pane.scrollHeight;
+  } catch (e) { setStatus(e.message, true); }
+  logBusy = false;
+}
+setInterval(() => { if (currentTab === 'log' && selId) refreshLog(); }, 2000);
+
+function renderInfo() {
+  const s = sel();
+  if (!s) return;
+  const base = location.origin;
+  const id = s.name || s.id;
+  const hdr = `-H "Authorization: Bearer ${token}"`;
+  const rows = [
+    ['ID', s.id], ['Name', s.name || '—'], ['State', `${stateText[s.state] || s.state}${s.state_msg ? ' — ' + s.state_msg : ''}`],
+    ['Target', `${s.proto} ${target(s)}`], ['Window title', s.title], ['Terminal size', `${s.cols}×${s.rows}`],
+    ['Virtual desktop', s.desktop || '—'], ['Process id', s.pid], ['Opened by manager', s.launched_by_manager ? 'yes' : 'no'], ['Agent control', s.agent_control ? 'allowed' : 'ask the user'],
+    ['Registered', new Date(s.created_at).toLocaleString()], ['Last output', s.last_output_at ? ago(s.last_output_at) : '—'],
+    ['Output bytes', s.output_bytes], ['Log file', s.log_file],
+  ];
+  $('tab-info').innerHTML = `
+    <div class="kv">${rows.map(([k, v]) => `<div>${esc(k)}</div><div>${esc(v)}</div>`).join('')}</div>
+    <h3>API examples (for agents)</h3>
+    <p>Full guide: <a href="/api/docs" target="_blank">/api/docs</a> · MCP: <code>${esc(base)}/mcp</code></p>
+    <pre>curl -s ${hdr} -X POST ${base}/api/sessions/${id}/exec -d '{"command":"uname -a","exit_code":true}'</pre>
+    <pre>curl -s ${hdr} -X POST ${base}/api/sessions/${id}/input -d '{"keys":["Ctrl-C"]}'</pre>
+    <pre>curl -s ${hdr} "${base}/api/sessions/${id}/screen?format=text"</pre>
+    <pre>curl -s ${hdr} "${base}/api/sessions/${id}/output?since=last_input"</pre>
+    <pre>curl -s ${hdr} -X POST ${base}/api/sessions/${id}/wait -d '{"pattern":"\\\\$ $","timeout_ms":10000}'</pre>
+    <pre>puttymgr exec ${id} "uname -a" --exit-code</pre>`;
+}
+
+// ---------------- new session ----------------
+$('newBtn').onclick = async () => {
+  $('newErr').textContent = '';
+  try {
+    const r = await api('GET', '/api/saved-sessions');
+    $('savedSel').innerHTML = '<option value="">— none —</option>' +
+      r.saved_sessions.filter(x => x.name !== 'Default Settings').map(x =>
+        `<option value="${esc(x.name)}">${esc(x.name)}${x.host ? ' — ' + esc(x.host) : ''}</option>`).join('');
+  } catch {}
+  updateSerRow();
+  $('newDlg').showModal();
+};
+const nf = $('newForm');
+function updateSerRow() { $('serRow').classList.toggle('hidden', nf.protocol.value !== 'serial'); }
+nf.protocol.onchange = updateSerRow;
+nf.addEventListener('submit', async e => {
+  if (e.submitter && e.submitter.value === 'cancel') return;
+  e.preventDefault();
+  const body = {
+    host: nf.host.value.trim(), protocol: nf.saved_session.value && !nf.host.value.trim() ? '' : nf.protocol.value,
+    username: nf.username.value.trim(), password: nf.password.value, name: nf.name.value.trim(),
+    saved_session: nf.saved_session.value, desktop: +nf.desktop.value || 0, hostkey: nf.hostkey.value,
+    activate: nf.activate.checked, wait_connected: nf.wait_connected.checked,
+    agent_control: nf.agent_control.checked,
+  };
+  if (nf.port.value) body.port = +nf.port.value;
+  if (body.protocol === 'serial' && nf.serial_config.value) body.serial_config = nf.serial_config.value;
+  if (!body.host && !body.saved_session) { $('newErr').textContent = 'Enter a host or pick a saved session'; return; }
+  $('newGo').disabled = true; $('newGo').textContent = 'Connecting...';
+  try {
+    const r = await api('POST', '/api/sessions', body);
+    $('newDlg').close();
+    nf.password.value = '';
+    select(r.session.id);
+    if (r.waited && r.waited !== 'connected' && r.waited !== 'pattern matched') setStatus('Note: ' + r.waited);
+    if (r.autologin && r.autologin !== 'ok') setStatus('Auto-login: ' + r.autologin, true);
+  } catch (err) {
+    $('newErr').textContent = err.message;
+  } finally {
+    $('newGo').disabled = false; $('newGo').textContent = 'Connect';
+  }
+});
+
+// ---------------- PuTTY windows not linked to the manager ----------------
+async function checkUnlinked() {
+  try {
+    const r = await api('GET', '/api/unlinked');
+    const ws = r.windows || [];
+    $('unlinkedbar').classList.toggle('hidden', !ws.length);
+    $('unlinkedbar').innerHTML = !ws.length ? '' :
+      `<b>${ws.length} PuTTY window${ws.length > 1 ? 's are' : ' is'} not linked to the manager</b> — rz/sz and agent access do not work there; close ${ws.length > 1 ? 'them' : 'it'} and open a new window: ` +
+      ws.map(w => `<span title="${esc(w.exe)}">“${esc(w.title)}” (pid ${w.pid}${w.current_build ? '' : ', ' + (w.exe ? 'other putty.exe' : 'unknown exe')})</span>`).join(', ');
+  } catch {}
+}
+setInterval(checkUnlinked, 10000);
+setTimeout(checkUnlinked, 1500);
+
+// ---------------- file transfer ----------------
+$('upBtn').onclick = () => { $('upInput').value = ''; $('upInput').click(); };
+$('upInput').onchange = async () => {
+  const files = [...$('upInput').files];
+  if (!files.length || !selId) return;
+  const fd = new FormData();
+  for (const f of files) fd.append('files', f, f.name);
+  setStatus(`Uploading ${files.length} file(s)…`);
+  try {
+    const res = await fetch(`/api/sessions/${encodeURIComponent(selId)}/upload`, { method: 'POST', headers: { 'Authorization': 'Bearer ' + token }, body: fd });
+    const r = await res.json();
+    if (!res.ok) throw new Error(r.error || ('HTTP ' + res.status));
+    setStatus(`Uploaded ${r.files.length} file(s), ${kb(r.bytes)} in ${(r.elapsed_ms / 1000).toFixed(1)} s`);
+  } catch (e) { setStatus('Upload failed: ' + e.message, true); }
+};
+$('downBtn').onclick = () => { $('downErr').textContent = ''; $('downMsg').innerHTML = ''; $('downDlg').showModal(); $('downPaths').focus(); };
+$('downForm').addEventListener('submit', async e => {
+  if (e.submitter && e.submitter.value === 'cancel') return;
+  e.preventDefault();
+  const paths = $('downPaths').value.split('\n').map(x => x.trim()).filter(Boolean);
+  if (!paths.length) { $('downErr').textContent = 'Enter at least one remote path'; return; }
+  $('downErr').textContent = ''; $('downMsg').textContent = 'Downloading…'; $('downGo').disabled = true;
+  try {
+    const r = await api('POST', `/api/sessions/${encodeURIComponent(selId)}/download`, { remote_paths: paths });
+    $('downMsg').innerHTML = `Saved ${r.files.length} file(s) to <code>${esc(r.dir)}</code>:<br>` + r.files.map(f =>
+      `<a href="/api/downloads/${encodeURIComponent(f.name)}?token=${encodeURIComponent(token)}">${esc(f.name)}</a> (${kb(f.bytes)})`).join('<br>');
+  } catch (err) { $('downMsg').textContent = ''; $('downErr').textContent = err.message; }
+  $('downGo').disabled = false;
+});
+
+// ---------------- archive ----------------
+const fmtTime = t => t ? new Date(t).toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+const kb = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.ceil(n / 1024) + ' KB';
+function hl(line, q) {
+  if (!q) return esc(line);
+  const i = line.toLowerCase().indexOf(q.toLowerCase());
+  if (i < 0) return esc(line);
+  return esc(line.slice(0, i)) + '<b>' + esc(line.slice(i, i + q.length)) + '</b>' + esc(line.slice(i + q.length));
+}
+let archRows = [];
+function logUrl(id, from, to) {
+  const qs = new URLSearchParams({ inline: '1', token });
+  if (from) qs.set('from', from instanceof Date ? from.toISOString() : from);
+  if (to) qs.set('to', to instanceof Date ? to.toISOString() : to);
+  return `/api/archive/${encodeURIComponent(id)}/log?` + qs.toString();
+}
+$('archBtn').onclick = () => { $('archDlg').showModal(); searchArchive(); };
+$('aClear').onclick = () => { for (const k of ['aQ', 'aHost', 'aFrom', 'aTo', 'aText']) $(k).value = ''; searchArchive(); };
+$('archForm').addEventListener('submit', e => {
+  if (e.submitter && e.submitter.value === 'cancel') return;
+  e.preventDefault();
+  searchArchive();
+});
+async function searchArchive() {
+  const qs = new URLSearchParams();
+  const map = { q: 'aQ', host: 'aHost', from: 'aFrom', to: 'aTo', text: 'aText' };
+  for (const [k, id] of Object.entries(map)) { const v = $(id).value.trim(); if (v) qs.set(k, v); }
+  $('aErr').textContent = '';
+  $('aSum').textContent = $('aText').value.trim() ? 'Searching logs…' : 'Loading…';
+  $('aGo').disabled = true;
+  try {
+    const r = await api('GET', '/api/archive?' + qs.toString());
+    archRows = r.sessions || [];
+    $('aSum').textContent = `${r.matched} of ${r.total} archived sessions` +
+      (r.matched > archRows.length ? ` (showing ${archRows.length})` : '') +
+      (r.scanned_bytes ? ` · searched ${kb(r.scanned_bytes)} of logs in ${(r.elapsed_ms / 1000).toFixed(1)} s` : '') +
+      (r.partial ? ' — log search stopped early, narrow the filters' : '');
+    renderArchive();
+  } catch (e) { $('aErr').textContent = e.message; $('aSum').textContent = ''; }
+  $('aGo').disabled = false;
+}
+function renderArchive() {
+  const text = $('aText').value.trim();
+  if (!archRows.length) { $('aBody').innerHTML = `<tr><td colspan="8" class="empty">No archived sessions match.</td></tr>`; return; }
+  $('aBody').innerHTML = archRows.map(a => {
+    const tgt = `${esc(a.proto)} ${esc(target(a))}`;
+    const row = `<tr data-id="${esc(a.id)}">
+      <td><label class="sw" title="${a.agent_control ? 'Agents allowed' : 'Agents not allowed'}"><input type="checkbox" data-aac="${esc(a.id)}" ${a.agent_control ? 'checked' : ''} ${role === 'user' ? '' : 'disabled'}><span></span></label></td>
+      <td class="nowrap">${esc(a.id)}</td><td>${esc(a.name || '')}</td><td>${tgt}<div class="sh" style="color:var(--muted);font-size:12px">${esc(a.title || '')}</div></td>
+      <td class="nowrap">${fmtTime(a.created_at)}</td><td class="nowrap">${fmtTime(a.exited_at || a.last_seen)}</td>
+      <td class="nowrap">${a.log_files ? kb(a.log_bytes) : '—'}${a.match_count ? `<div style="font-size:12px;color:var(--accent)">${a.match_count} match${a.match_count > 1 ? 'es' : ''}</div>` : ''}</td>
+      <td><div class="acts">
+        <button type="button" class="primary" data-act="recon" ${a.reconnectable ? '' : 'disabled title="Connection details unknown"'}>↻ Reconnect</button>
+        <button type="button" data-act="log" ${a.log_files ? '' : 'disabled'}>Log</button>
+        <button type="button" class="danger" data-act="del" ${role === 'user' ? '' : 'disabled'}>Delete</button>
+      </div></td></tr>`;
+    const m = (a.matches || []).length ? `<tr class="m"><td></td><td colspan="7">${a.matches.map(x => `<div class="mline">${x.time ?
+      `<a href="${logUrl(a.id, new Date(new Date(x.time).getTime() - 60000), new Date(new Date(x.time).getTime() + 300000))}" target="_blank" title="Open the log around this time">${esc(fmtTime(x.time).slice(5))}</a>` : ''}${hl(x.line, text)}</div>`).join('')}</td></tr>` : '';
+    return row + m;
+  }).join('');
+}
+$('aBody').addEventListener('change', async e => {
+  const id = e.target.dataset.aac;
+  if (!id) return;
+  const on = e.target.checked;
+  try { await api('PATCH', `/api/archive/${encodeURIComponent(id)}`, { agent_control: on }); }
+  catch (err) { e.target.checked = !on; $('aErr').textContent = err.message; }
+});
+$('aBody').addEventListener('click', async e => {
+  const b = e.target.closest('button[data-act]');
+  if (!b) return;
+  const id = b.closest('tr').dataset.id;
+  const a = archRows.find(x => x.id === id);
+  if (b.dataset.act === 'log') {
+    // With a time filter set, open just that part of the log.
+    window.open(logUrl(id, $('aFrom').value, $('aTo').value), '_blank');
+  } else if (b.dataset.act === 'recon') {
+    b.disabled = true; b.textContent = 'Reconnecting…';
+    try {
+      const r = await api('POST', `/api/sessions/${encodeURIComponent(id)}/reconnect`, {});
+      $('archDlg').close();
+      select(id);
+      setStatus(`Reopened ${id} with its original parameters` + (r.waited ? ': ' + waitedText(r.waited) : ''),
+        r.waited && r.waited !== 'connected' && !r.waited.startsWith('waiting for login'));
+    } catch (err) { $('aErr').textContent = `Reconnect ${id} failed: ${err.message}`; b.disabled = false; b.textContent = '↻ Reconnect'; }
+  } else if (b.dataset.act === 'del') {
+    if (!confirm(`Delete ${id}${a && a.name ? ' (' + a.name + ')' : ''} from the archive?`)) return;
+    const logs = a && a.log_files && confirm(`Also delete its ${a.log_files} log file(s) (${kb(a.log_bytes)})? Cancel keeps them on disk.`);
+    try { await api('DELETE', `/api/archive/${encodeURIComponent(id)}${logs ? '?logs=1' : ''}`); searchArchive(); }
+    catch (err) { $('aErr').textContent = err.message; }
+  }
+});
+
+// ---------------- settings ----------------
+let setData = null;
+const mb = (n) => (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
+$('setBtn').onclick = openSettings;
+async function openSettings() {
+  $('setErr').textContent = ''; $('setMsg').textContent = '';
+  try { setData = await api('GET', '/api/settings'); }
+  catch (e) { alert('Could not load settings: ' + e.message); return; }
+  renderSettings();
+  if (!$('setDlg').open) $('setDlg').showModal();
+}
+function ctlFor(d, v) {
+  const k = esc(d.key);
+  const unit = d.unit ? `<span class="sh">${esc(d.unit)}</span>` : '';
+  switch (d.type) {
+    case 'bool': return `<input type="checkbox" data-k="${k}" ${v ? 'checked' : ''}>`;
+    case 'int': return `<input type="number" data-k="${k}" value="${esc(v)}" ${d.min != null ? `min="${d.min}"` : ''} ${d.max != null ? `max="${d.max}"` : ''}>${unit}`;
+    case 'enum': return `<select data-k="${k}">${d.enum.map((e, i) =>
+      `<option value="${esc(e)}" ${e === v ? 'selected' : ''}>${esc((d.enum_text || [])[i] || e)} (${esc(e)})</option>`).join('')}</select>`;
+    case 'secret': return `<code class="tok" data-secret="${k}">••••••••••••••••</code>
+      <button type="button" data-sact="show" data-key="${k}">Show</button><button type="button" data-sact="copy" data-key="${k}">Copy</button>
+      ${(d.key === 'web_token' && role !== 'user') || d.key === 'putty_url' ? '' : `<button type="button" class="danger" data-sact="regen" data-key="${k}">Regenerate</button>`}`;
+    default: return `<input type="text" data-k="${k}" value="${esc(v)}" class="${['path', 'dir', 'regex'].includes(d.type) ? 'mono' : ''}" spellcheck="false">`;
+  }
+}
+function renderSettings() {
+  const { settings, defs } = setData;
+  let html = '', group = '';
+  for (const d of defs) {
+    if (d.group !== group) {
+      group = d.group;
+      html += `<h3>${esc(group)}</h3>`;
+      if (group === 'Logs') html += `<div class="stats" id="logStats"></div>`;
+    }
+    const def = d.type === 'secret' || d.default === '' || d.default == null ? '' :
+      `Default: ${esc(d.type === 'bool' ? (d.default ? 'on' : 'off') : d.default)}${d.unit ? ' ' + esc(d.unit) : ''}`;
+    html += `<div class="setrow" data-row="${esc(d.key)}">
+      <div class="sl">${esc(d.label)}${d.restart ? ' <span class="badge" title="Takes effect after a manager restart">restart</span>' : ''}</div>
+      <div class="sc"><div class="ctl">${ctlFor(d, settings[d.key])}</div>
+      <div class="sh">${esc(d.help || '')}${d.help && def ? ' · ' : ''}${def} <span style="opacity:.7">[${esc(d.key)}]</span></div></div></div>`;
+  }
+  $('setBody').innerHTML = html;
+  $('setPath').textContent = 'Config file: ' + setData.config_file;
+  const rr = setData.restart_required || [];
+  $('setNotice').innerHTML = rr.length ? `<div class="notice warn">Saved; takes effect after a manager restart: <b>${rr.map(esc).join(', ')}</b>
+    <button type="button" id="restartBtn">Restart manager now</button></div>` : '';
+  if (rr.length) $('restartBtn').onclick = restartManager;
+  $('setBody').querySelectorAll('[data-sact]').forEach(b => b.onclick = () => secretAction(b.dataset.sact, b.dataset.key));
+  $('setBody').oninput = $('setBody').onchange = markChanged;
+  api('GET', '/api/logs/stats').then(st => {
+    const el = $('logStats');
+    if (el) el.textContent = `Log directory ${st.dir}: ${st.files} files (${st.compressed} compressed), ${mb(st.bytes)} total`;
+  }).catch(() => {});
+}
+function readCtl(el, d) {
+  if (d.type === 'bool') return el.checked;
+  if (d.type === 'int') return el.value === '' ? null : Number(el.value);
+  return el.value.trim();
+}
+function collectChanges() {
+  const defs = Object.fromEntries(setData.defs.map(d => [d.key, d]));
+  const patch = {};
+  $('setBody').querySelectorAll('[data-k]').forEach(el => {
+    const d = defs[el.dataset.k];
+    const v = readCtl(el, d);
+    if (v !== null && String(v) !== String(setData.settings[d.key])) patch[d.key] = v;
+  });
+  return patch;
+}
+function markChanged() {
+  const patch = collectChanges();
+  $('setBody').querySelectorAll('.setrow').forEach(r => r.classList.toggle('changed', r.dataset.row in patch));
+  $('setMsg').textContent = '';
+}
+$('setDefaults').onclick = () => {
+  const defs = Object.fromEntries(setData.defs.map(d => [d.key, d]));
+  $('setBody').querySelectorAll('[data-k]').forEach(el => {
+    const d = defs[el.dataset.k];
+    if (d.key === 'autostart' || d.default === '' || d.default == null) return;
+    if (d.type === 'bool') el.checked = !!d.default; else el.value = d.default;
+  });
+  markChanged();
+};
+$('setForm').addEventListener('submit', async e => {
+  if (e.submitter && e.submitter.value === 'cancel') return;
+  e.preventDefault();
+  $('setErr').textContent = ''; $('setMsg').textContent = '';
+  const patch = collectChanges();
+  if (!Object.keys(patch).length) { $('setMsg').textContent = 'Nothing changed'; return; }
+  $('setSave').disabled = true;
+  try {
+    const r = await api('PATCH', '/api/settings', patch);
+    setData = Object.assign(setData, r);
+    renderSettings();
+    $('setMsg').textContent = 'Saved: ' + (r.changed || []).join(', ') +
+      ((r.restart_required || []).length ? ' (some settings need a manager restart)' : ' (applied immediately)');
+  } catch (err) { $('setErr').textContent = err.message; }
+  $('setSave').disabled = false;
+});
+function secretValue(key) {
+  if (key === 'putty_url') return setData.settings.putty_url || '(only shown when signed in as yourself)';
+  if (key === 'web_token') return role === 'user' ? token : '(not available: this page uses the agent token)';
+  return setData.settings[key] || '';
+}
+async function secretAction(act, key) {
+  const show = $('setBody').querySelector(`[data-secret="${key}"]`);
+  if (act === 'show') { show.textContent = secretValue(key); return; }
+  if (act === 'copy') {
+    try { await navigator.clipboard.writeText(secretValue(key)); $('setMsg').textContent = 'Copied'; }
+    catch { show.textContent = secretValue(key); }
+    return;
+  }
+  const web = key === 'web_token';
+  if (!confirm(web ? 'Regenerate the web token? Other open web UI pages must sign in again (open them from the tray icon).'
+                   : 'Regenerate the agent API token? The old token stops working immediately; agent and MCP configurations must be updated.')) return;
+  try {
+    const r = await api('POST', web ? '/api/settings/regenerate-web-token' : '/api/settings/regenerate-token');
+    if (web || role !== 'user') { token = r.token; store.set('pmgr_wtoken', token); connectEvents(); }
+    if (!web) setData.settings.token = r.token;
+    show.textContent = r.token;
+    $('setMsg').textContent = web ? 'New web token generated (this page switched to it)' : 'New agent API token generated';
+  } catch (e) { $('setErr').textContent = e.message; }
+}
+async function restartManager() {
+  if (!confirm('Restart the manager? PuTTY windows are not affected and re-register automatically.')) return;
+  try { await api('POST', '/api/restart'); } catch (e) { $('setErr').textContent = e.message; return; }
+  $('setNotice').innerHTML = '<div class="notice">Restarting the manager...</div>';
+  for (let i = 0; i < 30; i++) {
+    await new Promise(r => setTimeout(r, 700));
+    try {
+      const h = await fetch('/api/health');
+      if (h.ok) { connectEvents(); await openSettings(); $('setMsg').textContent = 'Manager restarted'; return; }
+    } catch {}
+  }
+  $('setErr').textContent = 'The manager did not come back in time; if you changed the listen address, open the new address.';
+}
+
+setInterval(() => { if (currentTab === 'info') renderInfo(); renderList(); }, 15000);
+whoami().then(() => { connectEvents(); showSel(); });
+})();
+</script>
+</body>
+</html>

@@ -144,3 +144,16 @@ Makefile
 /windows/*.msi
 /windows/*.wixobj
 /windows/*.wixpdb
+# local build output
+/puttymgr/*.exe
+*.old-*
+*~
+.*.un~
+# runtime data: tokens and settings are generated on first run, never committed
+/config/
+config.json
+link.txt
+/bin/
+/build/
+/log/
+/download/

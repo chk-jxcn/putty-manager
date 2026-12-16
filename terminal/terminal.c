@@ -3544,9 +3544,15 @@ static inline void term_bracketed_paste_stop(Terminal *term)
     term->bracketed_paste_active = false;
 }
 
+/* PuTTY Manager: sees keyboard input first; returns true to swallow it
+ * (a key pressed during a ZMODEM transfer cancels the transfer). */
+bool (*term_mgr_input_hook)(Terminal *, const void *, int) = NULL;
+
 static inline void term_keyinput_internal(
     Terminal *term, const void *buf, int len, bool interactive)
 {
+    if (term_mgr_input_hook && len > 0 && term_mgr_input_hook(term, buf, len))
+        return;
     if (term->srm_echo) {
         /*
          * Implement the terminal-level local echo behaviour that
@@ -7873,8 +7879,14 @@ static void term_added_data(Terminal *term, bool called_from_term_data)
     }
 }
 
+/* PuTTY Manager: sees all output first; returns true to keep it from the
+ * terminal (used while a ZMODEM transfer runs). */
+bool (*term_mgr_output_hook)(Terminal *, const void *, size_t) = NULL;
+
 size_t term_data(Terminal *term, const void *data, size_t len)
 {
+    if (term_mgr_output_hook && len && term_mgr_output_hook(term, data, len))
+        return 0;
     bufchain_add(&term->inbuf, data, len);
     term_added_data(term, true);
     return bufchain_size(&term->inbuf);
@@ -8134,6 +8146,314 @@ void term_notify_window_size_pixels(Terminal *term, int x, int y)
 {
     term->winpixsize_x = x;
     term->winpixsize_y = y;
+}
+
+/* ----------------------------------------------------------------------
+ * PuTTY Manager support: screen snapshot (as JSON) and key-name
+ * formatting. These live here because they need terminal internals.
+ */
+
+static void mgr_json_cp(strbuf *sb, unsigned long cp)
+{
+    if (cp == '"' || cp == '\\') {
+        put_byte(sb, '\\');
+        put_byte(sb, (char)cp);
+    } else if (cp < 0x20 || cp == 0x7F) {
+        put_fmt(sb, "\\u%04x", (unsigned)cp);
+    } else if ((cp >= 0xD800 && cp < 0xE000) || cp > 0x10FFFF) {
+        put_data(sb, "\xEF\xBF\xBD", 3);  /* U+FFFD */
+    } else {
+        put_utf8_char(sb, cp);
+    }
+}
+
+static unsigned long mgr_cell_unicode(Terminal *term, unsigned long uc)
+{
+    switch (uc & CSET_MASK) {
+      case CSET_LINEDRW:
+        uc = term->ucsdata->unitab_xterm[uc & 0xFF];
+        break;
+      case CSET_ASCII:
+        uc = term->ucsdata->unitab_line[uc & 0xFF];
+        break;
+      case CSET_SCOACS:
+        uc = term->ucsdata->unitab_scoacs[uc & 0xFF];
+        break;
+    }
+    switch (uc & CSET_MASK) {
+      case CSET_ACP:
+        uc = term->ucsdata->unitab_font[uc & 0xFF];
+        break;
+      case CSET_OEMCP:
+        uc = term->ucsdata->unitab_oemcp[uc & 0xFF];
+        break;
+    }
+    if (DIRECT_FONT(uc)) {
+        unsigned c = uc & 0xFF;
+        if (c >= ' ' && c != 0x7F) {
+            char buf[2] = { (char)c, 0 };
+            wchar_t *w = dup_mb_to_wc(term->ucsdata->font_codepage, buf);
+            uc = w[0] ? w[0] : ' ';
+            sfree(w);
+        } else {
+            uc = ' ';
+        }
+    }
+    if (uc == 0)
+        uc = ' ';
+    return uc;
+}
+
+static void mgr_put_cell(Terminal *term, strbuf *sb, termline *ldata, int x)
+{
+    while (1) {
+        mgr_json_cp(sb, mgr_cell_unicode(term, ldata->chars[x].chr));
+        if (ldata->chars[x].cc_next)
+            x += ldata->chars[x].cc_next;
+        else
+            break;
+    }
+}
+
+static int mgr_colour_code(unsigned col, optionalrgb tc)
+{
+    if (tc.enabled)
+        return 0x1000000 | (tc.r << 16) | (tc.g << 8) | tc.b;
+    if (col < 256)
+        return (int)col;
+    return -1;                         /* default colour */
+}
+
+/*
+ * Write a JSON object describing the screen into sb. If scrollback > 0,
+ * that many lines of scrollback (at most) are prepended. If with_attrs,
+ * coloured runs and the palette are emitted as well.
+ */
+void term_mgr_snapshot(Terminal *term, strbuf *sb, int scrollback,
+                       bool with_attrs)
+{
+    int sbmax = sblines(term);
+    if (scrollback > sbmax)
+        scrollback = sbmax;
+    if (scrollback < 0)
+        scrollback = 0;
+
+    put_fmt(sb, "{\"cols\":%d,\"rows\":%d,\"cx\":%d,\"cy\":%d,"
+                "\"cursor_visible\":%s,\"alt_screen\":%s,"
+                "\"app_cursor\":%s,\"scrollback_total\":%d,"
+                "\"scrollback\":%d,",
+                term->cols, term->rows, term->curs.x, term->curs.y,
+                term->cursor_on ? "true" : "false",
+                term->alt_which ? "true" : "false",
+                term->app_cursor_keys ? "true" : "false",
+                sbmax, scrollback);
+
+    strbuf *runs = with_attrs ? strbuf_new() : NULL;
+    put_datapl(sb, PTRLEN_LITERAL("\"lines\":["));
+    if (runs)
+        put_datapl(runs, PTRLEN_LITERAL("\"runs\":["));
+
+    for (int y = -scrollback; y < term->rows; y++) {
+        termline *ldata = lineptr(y);
+        int cols = term->cols < ldata->cols ? term->cols : ldata->cols;
+
+        /* Find end of non-blank text for the plain version. */
+        int end = cols;
+        while (end > 0) {
+            termchar *tc = &ldata->chars[end - 1];
+            unsigned long u = mgr_cell_unicode(term, tc->chr);
+            if (u == ' ' && !tc->cc_next)
+                end--;
+            else
+                break;
+        }
+
+        if (y > -scrollback)
+            put_byte(sb, ',');
+        put_byte(sb, '"');
+        for (int x = 0; x < end; x++) {
+            if (ldata->chars[x].chr == UCSWIDE)
+                continue;
+            mgr_put_cell(term, sb, ldata, x);
+        }
+        put_byte(sb, '"');
+
+        if (runs) {
+            if (y > -scrollback)
+                put_byte(runs, ',');
+            put_byte(runs, '[');
+            int x = 0;
+            bool firstrun = true;
+            while (x < cols) {
+                termchar *c0 = &ldata->chars[x];
+                unsigned long attr0 = c0->attr & ~ATTR_WIDE;
+                truecolour tc0 = c0->truecolour;
+                bool curs0 = (y == term->curs.y && x == term->curs.x);
+                if (!firstrun)
+                    put_byte(runs, ',');
+                firstrun = false;
+                put_datapl(runs, PTRLEN_LITERAL("[\""));
+                int ncells = 0;
+                int xs = x;
+                while (x < cols) {
+                    termchar *c = &ldata->chars[x];
+                    bool curs = (y == term->curs.y && x == term->curs.x);
+                    if (x > xs && ((c->attr & ~ATTR_WIDE) != attr0 ||
+                                   !truecolour_equal(c->truecolour, tc0) ||
+                                   curs || curs0))
+                        break;
+                    if (c->chr != UCSWIDE)
+                        mgr_put_cell(term, runs, ldata, x);
+                    ncells++;
+                    x++;
+                }
+                int flags = 0;
+                if (attr0 & ATTR_BOLD) flags |= 1;
+                if (attr0 & ATTR_UNDER) flags |= 2;
+                if (attr0 & ATTR_REVERSE) flags |= 4;
+                if (attr0 & ATTR_BLINK) flags |= 8;
+                if (attr0 & ATTR_DIM) flags |= 16;
+                if (attr0 & ATTR_STRIKE) flags |= 32;
+                if (curs0) flags |= 64;
+                put_fmt(runs, "\",%d,%d,%d,%d]",
+                            mgr_colour_code((attr0 & ATTR_FGMASK) >>
+                                            ATTR_FGSHIFT, tc0.fg),
+                            mgr_colour_code((attr0 & ATTR_BGMASK) >>
+                                            ATTR_BGSHIFT, tc0.bg),
+                            flags, ncells);
+            }
+            put_byte(runs, ']');
+        }
+        unlineptr(ldata);
+    }
+    put_byte(sb, ']');
+
+    if (runs) {
+        put_byte(runs, ']');
+        put_byte(sb, ',');
+        put_datapl(sb, ptrlen_from_strbuf(runs));
+        strbuf_free(runs);
+
+        /* Palette: 0..15, then default fg, fg_bold, bg, bg_bold,
+         * cursor_fg, cursor_bg. */
+        put_datapl(sb, PTRLEN_LITERAL(",\"palette\":["));
+        for (int i = 0; i < 16 + 6; i++) {
+            int idx = (i < 16) ? i : 256 + (i - 16);
+            rgb c = term->palette[idx];
+            put_fmt(sb, "%s\"#%02x%02x%02x\"", i ? "," : "",
+                        c.r, c.g, c.b);
+        }
+        put_byte(sb, ']');
+    }
+    put_byte(sb, '}');
+}
+
+void term_mgr_get_size(Terminal *term, int *cols, int *rows)
+{
+    *cols = term->cols;
+    *rows = term->rows;
+}
+
+static bool mgr_prefix(const char **p, const char *pfx)
+{
+    size_t n = strlen(pfx);
+    if (!strnicmp(*p, pfx, n) && (*p)[n]) {
+        *p += n;
+        return true;
+    }
+    return false;
+}
+
+/*
+ * Translate a key name such as "Enter", "Ctrl-C", "Alt-x", "Up",
+ * "Shift-Tab", "F5", "PageDown", "^C" into the byte sequence the
+ * terminal would currently send. Returns the length, or -1 if the
+ * name is not recognised. buf must hold at least 64 bytes.
+ */
+int term_mgr_format_key(Terminal *term, const char *name, bool bksp_is_del,
+                        char *buf)
+{
+    bool shift = false, ctrl = false, alt = false, consumed_alt = false;
+    const char *p = name;
+    char *q = buf;
+
+    while (1) {
+        if (mgr_prefix(&p, "ctrl-") || mgr_prefix(&p, "ctrl+") ||
+            mgr_prefix(&p, "c-")) { ctrl = true; continue; }
+        if (mgr_prefix(&p, "alt-") || mgr_prefix(&p, "alt+") ||
+            mgr_prefix(&p, "meta-") || mgr_prefix(&p, "m-")) {
+            alt = true; continue;
+        }
+        if (mgr_prefix(&p, "shift-") || mgr_prefix(&p, "shift+") ||
+            mgr_prefix(&p, "s-")) { shift = true; continue; }
+        if (p[0] == '^' && p[1] && !p[2]) { ctrl = true; p++; continue; }
+        break;
+    }
+
+    char tmp[64];
+    char *t = tmp;
+
+#define KEYIS(s) (!stricmp(p, s))
+    if (KEYIS("enter") || KEYIS("return") || KEYIS("cr")) {
+        if (term->cr_lf_return) { *t++ = '\r'; *t++ = '\n'; }
+        else *t++ = '\r';
+    } else if (KEYIS("lf") || KEYIS("linefeed")) {
+        *t++ = '\n';
+    } else if (KEYIS("tab")) {
+        if (shift) { memcpy(t, "\x1B[Z", 3); t += 3; }
+        else *t++ = '\t';
+    } else if (KEYIS("esc") || KEYIS("escape")) {
+        *t++ = 0x1B;
+    } else if (KEYIS("backspace") || KEYIS("bs") || KEYIS("bksp")) {
+        bool del = bksp_is_del;
+        if (shift) del = !del;
+        *t++ = del ? 0x7F : 0x08;
+    } else if (KEYIS("space")) {
+        *t++ = ctrl ? 0 : ' ';
+    } else if (KEYIS("up") || KEYIS("down") ||
+               KEYIS("right") || KEYIS("left")) {
+        int xkey = KEYIS("up") ? 'A' : KEYIS("down") ? 'B' :
+            KEYIS("right") ? 'C' : 'D';
+        t += format_arrow_key(t, term, xkey, shift, ctrl, alt,
+                              &consumed_alt);
+    } else if (KEYIS("home") || KEYIS("end") || KEYIS("insert") ||
+               KEYIS("ins") || KEYIS("delete") || KEYIS("del") ||
+               KEYIS("pageup") || KEYIS("pgup") || KEYIS("pagedown") ||
+               KEYIS("pgdn") || KEYIS("pgdown")) {
+        SmallKeypadKey k =
+            KEYIS("home") ? SKK_HOME : KEYIS("end") ? SKK_END :
+            (KEYIS("insert") || KEYIS("ins")) ? SKK_INSERT :
+            (KEYIS("delete") || KEYIS("del")) ? SKK_DELETE :
+            (KEYIS("pageup") || KEYIS("pgup")) ? SKK_PGUP : SKK_PGDN;
+        t += format_small_keypad_key(t, term, k, shift, ctrl, alt,
+                                     &consumed_alt);
+    } else if ((p[0] == 'f' || p[0] == 'F') &&
+               isdigit((unsigned char)p[1]) &&
+               atoi(p + 1) >= 1 && atoi(p + 1) <= 20) {
+        t += format_function_key(t, term, atoi(p + 1), shift, ctrl, alt,
+                                 &consumed_alt);
+    } else if (p[0] && !p[1]) {
+        unsigned char c = (unsigned char)p[0];
+        if (ctrl) {
+            if (c >= 'a' && c <= 'z') c = c - 'a' + 1;
+            else if (c >= '@' && c <= '_') c = c - '@';
+            else if (c == '?' || c == '8') c = 0x7F;
+            else if (c == ' ' || c == '2') c = 0;
+            else if (c >= '3' && c <= '7') c = 0x1B + (c - '3');
+        } else if (shift && c >= 'a' && c <= 'z') {
+            c = c - 'a' + 'A';
+        }
+        *t++ = c;
+    } else {
+        return -1;
+    }
+#undef KEYIS
+
+    if (alt && !consumed_alt)
+        *q++ = 0x1B;
+    memcpy(q, tmp, t - tmp);
+    q += t - tmp;
+    return q - buf;
 }
 
 /*

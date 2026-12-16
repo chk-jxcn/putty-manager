@@ -101,6 +101,7 @@ add_sources_from_current_dir(psocks nohelp.c)
 
 add_executable(putty
   window.c
+  mgrlink.c
   putty.c
   help.c
   ${CMAKE_SOURCE_DIR}/stubs/no-console.c
@@ -116,6 +117,7 @@ installed_program(putty)
 
 add_executable(puttytel
   window.c
+  mgrlink.c
   putty.c
   help.c
   ${CMAKE_SOURCE_DIR}/stubs/no-gss.c
@@ -155,6 +157,7 @@ installed_program(puttygen)
 if(HAVE_CONPTY)
   add_executable(pterm
     window.c
+    mgrlink.c
     pterm.c
     help.c
     conpty.c
