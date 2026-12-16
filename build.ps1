@@ -49,7 +49,7 @@ if (-not $NoPutty) {
 if (-not $NoManager) {
     Push-Location (Join-Path $src 'puttymgr')
     try {
-        go build -o (Join-Path $build 'puttymgr.exe') .
+        go build -trimpath -ldflags '-s -w' -o (Join-Path $build 'puttymgr.exe') .
         if ($LASTEXITCODE) { throw 'manager build failed' }
     } finally { Pop-Location }
 
