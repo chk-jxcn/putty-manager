@@ -346,7 +346,7 @@ static void close_session(void *vctx)
     int i;
 
     wgs->session_closed = true;
-    newtitle = dupprintf("%s (inactive)", appname);
+    newtitle = dupprintf("%ls (inactive)", wgs->window_name);
     win_set_icon_title(&wgs->termwin, newtitle, DEFAULT_CODEPAGE);
     win_set_title(&wgs->termwin, newtitle, DEFAULT_CODEPAGE);
     sfree(newtitle);
@@ -1176,9 +1176,11 @@ static void wintw_set_raw_mouse_mode_pointer(TermWin *tw, bool activate)
 static void win_seat_connection_fatal(Seat *seat, const char *msg)
 {
     WinGuiSeat *wgs = container_of(seat, WinGuiSeat, seat);
-    char *title = dupprintf("%s Fatal Error", appname);
+    char *title = dupprintf("%ls (%s)", wgs->window_name, msg);
     show_mouseptr(wgs, true);
-    MessageBox(wgs->term_hwnd, msg, title, MB_ICONERROR | MB_OK);
+    /* Local customization: show the error in the title, no message box. */
+    win_set_icon_title(&wgs->termwin, title, DEFAULT_CODEPAGE);
+    win_set_title(&wgs->termwin, title, DEFAULT_CODEPAGE);
     sfree(title);
 
     if (conf_get_int(wgs->conf, CONF_close_on_exit) == FORCE_ON)
