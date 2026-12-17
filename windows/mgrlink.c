@@ -827,14 +827,49 @@ static struct {
     HandleWait *hw;
 } mgr_ask;
 
+/* The box needs an answer, so it must come up in front of whatever the
+ * user is doing. MB_SETFOREGROUND alone is refused by the foreground
+ * lock (this process is in the background), which only flashes the
+ * taskbar button. So the box's window is caught as it activates within
+ * this thread, and once the modal loop runs it is brought forward with
+ * the input-attach method the "focus" command uses. */
+static HHOOK mgr_ask_hook;
+static HWND mgr_ask_box;
+
+static LRESULT CALLBACK mgr_ask_cbt(int code, WPARAM wp, LPARAM lp)
+{
+    if (code == HCBT_ACTIVATE && !mgr_ask_box)
+        mgr_ask_box = (HWND)wp;
+    return CallNextHookEx(mgr_ask_hook, code, wp, lp);
+}
+
+static void CALLBACK mgr_ask_raise(HWND hwnd, UINT msg, UINT_PTR id,
+                                   DWORD now)
+{
+    KillTimer(NULL, id);
+    if (mgr_ask_box && IsWindow(mgr_ask_box)) {
+        SetWindowPos(mgr_ask_box, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        mgr_focus_window(mgr_ask_box);
+    }
+}
+
 static DWORD WINAPI mgr_ask_thread(LPVOID param)
 {
     MessageBoxTimeoutW_fn fn = (MessageBoxTimeoutW_fn)GetProcAddress(
         GetModuleHandleA("user32.dll"), "MessageBoxTimeoutW");
     UINT flags = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 |
         MB_TOPMOST | MB_SETFOREGROUND;
+    mgr_ask_box = NULL;
+    mgr_ask_hook = SetWindowsHookEx(WH_CBT, mgr_ask_cbt, NULL,
+                                    GetCurrentThreadId());
+    SetTimer(NULL, 0, 50, mgr_ask_raise);  /* runs inside the modal loop */
     mgr_ask.result = fn(NULL, mgr_ask.text, mgr_ask.caption, flags, 0,
                         mgr_ask.timeout_ms);
+    if (mgr_ask_hook)
+        UnhookWindowsHookEx(mgr_ask_hook);
+    mgr_ask_hook = NULL;
+    mgr_ask_box = NULL;
     SetEvent(mgr_ask.done);
     return 0;
 }
