@@ -2074,6 +2074,7 @@ void term_mgr_snapshot(Terminal *term, strbuf *sb, int scrollback,
 int term_mgr_format_key(Terminal *term, const char *name, bool bksp_is_del,
                         char *buf);
 void term_mgr_get_size(Terminal *term, int *cols, int *rows);
+void term_mgr_request_resize(Terminal *term, int cols, int rows);
 
 /*
  * Exports from logging.c.

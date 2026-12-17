@@ -498,8 +498,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     set_explicit_app_user_model_id();
 
     /* Ensure a Maximize setting in Explorer doesn't maximise the
-     * config box. */
-    defuse_showwindow();
+     * config box. Not for windows the manager opens in the background:
+     * defuse_showwindow activates a hidden dialog, which takes the
+     * foreground from the user whenever Windows lets us. Those windows
+     * are shown with mgr_show_noactivate, which needs no defusing. */
+    if (!mgr_cmdline_noactivate(cmdline))
+        defuse_showwindow();
 
     init_winver();
 
@@ -726,7 +730,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 
         /* And set the window to the final size and position we've chosen */
         SetWindowPos(wgs->term_hwnd, NULL, x, y, guess_width, guess_height,
-                    SWP_NOREDRAW | SWP_NOZORDER);
+                    SWP_NOREDRAW | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
     /*
@@ -1932,7 +1936,7 @@ static void reset_window(WinGuiSeat *wgs, int reinit)
                      wgs->dpi_info.new_wnd_rect.left,
                      wgs->dpi_info.new_wnd_rect.top,
                      rect.right - rect.left, rect.bottom - rect.top,
-                     SWP_NOZORDER);
+                     SWP_NOZORDER | SWP_NOACTIVATE);
 
         InvalidateRect(wgs->term_hwnd, NULL, true);
         return;
@@ -1960,7 +1964,7 @@ static void reset_window(WinGuiSeat *wgs, int reinit)
             SetWindowPos(wgs->term_hwnd, NULL, 0, 0,
                          wgs->font_width*wgs->term->cols + wgs->extra_width,
                          wgs->font_height*wgs->term->rows + wgs->extra_height,
-                         SWP_NOMOVE | SWP_NOZORDER);
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
 
         InvalidateRect(wgs->term_hwnd, NULL, true);
@@ -2024,7 +2028,7 @@ static void reset_window(WinGuiSeat *wgs, int reinit)
             SetWindowPos(wgs->term_hwnd, NULL, 0, 0,
                          wgs->font_width*wgs->term->cols + wgs->extra_width,
                          wgs->font_height*wgs->term->rows + wgs->extra_height,
-                         SWP_NOMOVE | SWP_NOZORDER);
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 
             InvalidateRect(wgs->term_hwnd, NULL, true);
         }
@@ -5739,7 +5743,7 @@ static void wintw_move(TermWin *tw, int x, int y)
         IsZoomed(wgs->term_hwnd))
         return;
 
-    SetWindowPos(wgs->term_hwnd, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+    SetWindowPos(wgs->term_hwnd, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 /*
@@ -5752,7 +5756,7 @@ static void wintw_set_zorder(TermWin *tw, bool top)
     if (conf_get_bool(wgs->conf, CONF_alwaysontop))
         return;                        /* ignore */
     SetWindowPos(wgs->term_hwnd, top ? HWND_TOP : HWND_BOTTOM, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE);
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
 /*
@@ -6014,9 +6018,9 @@ void mgrhost_request_resize(int cols, int rows)
 {
     if (cols < 10 || rows < 3 || cols > 1000 || rows > 1000)
         return;
-    if (IsZoomed(mgr_wgs->term_hwnd))
-        ShowWindow(mgr_wgs->term_hwnd, SW_RESTORE);
-    wintw_request_resize(&mgr_wgs->termwin, cols, rows);
+    if (IsZoomed(mgr_wgs->term_hwnd))      /* restore without activating */
+        ShowWindow(mgr_wgs->term_hwnd, SW_SHOWNOACTIVATE);
+    term_mgr_request_resize(mgr_wgs->term, cols, rows);
 }
 void mgrhost_close(void)
 {

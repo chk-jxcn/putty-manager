@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -650,6 +651,24 @@ func goBackground() {
 		os.Stdout, os.Stderr = f, f
 		log.SetOutput(f)
 	}
+}
+
+// captureCrashes appends the stack trace of a fatal panic or runtime
+// error (e.g. concurrent map access) to <config>\crash.log, whatever
+// stderr is connected to.
+func captureCrashes() {
+	path := filepath.Join(configDir(), "crash.log")
+	os.MkdirAll(configDir(), 0o700)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		log.Printf("crash log: %v", err)
+		return
+	}
+	fmt.Fprintf(f, "=== %s manager started (pid %d)\n", time.Now().Format("2006-01-02 15:04:05"), os.Getpid())
+	if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
+		log.Printf("crash log: %v", err)
+	}
+	f.Close() // SetCrashOutput keeps its own duplicate
 }
 
 // startDetached starts a program outside the manager's process group

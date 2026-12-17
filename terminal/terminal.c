@@ -8354,6 +8354,14 @@ void term_mgr_get_size(Terminal *term, int *cols, int *rows)
     *rows = term->rows;
 }
 
+/* Resize requested by the manager: goes through the terminal's own
+ * request/reply cycle (win_request_resize answers with
+ * term_resize_request_completed), like a resize escape sequence. */
+void term_mgr_request_resize(Terminal *term, int cols, int rows)
+{
+    term_request_resize(term, cols, rows);
+}
+
 static bool mgr_prefix(const char **p, const char *pfx)
 {
     size_t n = strlen(pfx);

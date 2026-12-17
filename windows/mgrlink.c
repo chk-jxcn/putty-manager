@@ -440,6 +440,16 @@ static bool mgr_vd_move(HWND hwnd, int n, char **err)
     return true;
 }
 
+/* The user's foreground window when this process started: where focus
+ * goes back to if our window ever ends up with it. */
+static HWND mgr_startup_fg;
+
+bool mgr_cmdline_noactivate(const char *cmdline)
+{
+    mgr_startup_fg = GetForegroundWindow();
+    return cmdline && strstr(cmdline, "-mgr-noactivate") != NULL;
+}
+
 /* Show without activating; never uses ShowWindow for the first show,
  * because the first ShowWindow call of a process may be overridden by
  * the launcher's STARTUPINFO (and activate the window). */
@@ -496,7 +506,7 @@ static bool mgr_show_window_inner(HWND hwnd, int show)
 {
     HWND prevfg = GetForegroundWindow();
     if (prevfg == hwnd)
-        prevfg = NULL;
+        prevfg = mgr_startup_fg;
 
     if (mgr.desktop > 0) {
         char *err = NULL;

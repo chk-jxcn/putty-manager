@@ -70,6 +70,7 @@ func serve(args []string) {
 	if background {
 		goBackground()
 	}
+	captureCrashes()
 	cfg, err := loadConfig()
 	if err != nil {
 		log.Fatal(err)

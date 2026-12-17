@@ -12,6 +12,9 @@
  * the number of argv entries consumed (1 or 2), or -2 if an argument
  * was required and missing. */
 int mgr_process_param(const char *p, const char *value);
+/* True if the raw command line asks for a window that never takes
+ * focus (checked before the command line is parsed). */
+bool mgr_cmdline_noactivate(const char *cmdline);
 
 /* Called once the terminal window exists and the backend is started. */
 void mgr_start(void);
