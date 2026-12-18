@@ -31,10 +31,14 @@ from `initialize` automatically; the CLI sends "puttymgr CLI") — the user sees
    that reads or controls the session (screen, output, input, exec, wait,
    window, save, reconnect, close ...) makes PuTTY show the user a dialog
    naming you, where you come from and what you asked for. Your request
-   **blocks until they answer (up to 60 s)**. Allow → `agent_control`
-   becomes `true` and the request proceeds. Deny or no answer → HTTP 403 /
-   MCP error saying so; a denial sticks for that session until the user
-   flips its switch in the web UI. Don't retry in a loop — tell the user.
+   **blocks until they answer**, for up to the `consent_timeout_seconds`
+   setting (10 minutes by default). To choose the limit yourself, call
+   `request_access` first (`timeout_ms`). If you cancel or disconnect
+   the waiting request, or the limit passes, the dialog closes. Allow →
+   `agent_control` becomes `true` and the request proceeds. Deny or no
+   answer → HTTP 403 / MCP error saying so; a denial sticks for that
+   session until the user flips its switch in the web UI. Don't retry in
+   a loop — tell the user.
    Listing sessions and `GET /api/sessions/{id}` never ask. Only the user
    (web UI) can change `agent_control`.
 
@@ -162,7 +166,7 @@ All output is also logged continuously (setting `log_dir`, default `<install>\lo
 ### Settings
 - `GET /api/settings` → `{settings, defs, config_file, restart_required}` — `defs` describes every key (type, min/max, unit, default, help, restart).
 - `PATCH /api/settings` `{"log_dir": "D:\\logs", "log_rotate_mb": 20}` → validated, saved, applied immediately except `listen`/`link_port` (listed in `restart_required`; then `POST /api/restart`).
-- Keys: `putty_path, default_desktop, hostkey_policy, keep_exited_seconds, remember_passwords, autostart, log_enabled, log_dir, log_rotate_mb, log_rotate_daily, log_compress, log_keep_files, log_max_age_days, log_max_total_mb, output_buffer_mb, exec_prompt, exec_timeout_ms, exec_idle_ms, listen, link_port`.
+- Keys: `putty_path, default_desktop, hostkey_policy, keep_exited_seconds, remember_passwords, autostart, log_enabled, log_dir, log_rotate_mb, log_rotate_daily, log_compress, log_keep_files, log_max_age_days, log_max_total_mb, output_buffer_mb, exec_prompt, exec_timeout_ms, exec_idle_ms, consent_timeout_seconds, listen, link_port`.
 - `POST /api/settings/regenerate-token` → `{token}` (old token stops working at once). `GET /api/logs/stats`.
 - CLI: `puttymgr settings`, `puttymgr settings key=value ...`.
 
@@ -185,6 +189,7 @@ All output is also logged continuously (setting `log_dir`, default `<install>\lo
 
 ### Window & desktops
 - `POST /api/sessions/{id}/window` `{action: info|show|focus|minimize|maximize|hide|desktop, desktop?}`
+- `POST /api/sessions/{id}/request_access` `{timeout_ms?}` → asks the user (rule 0) and blocks until they answer, `timeout_ms` passes (default `consent_timeout_seconds`, max 1 hour) or you disconnect, which closes the dialog. 200 when allowed (at once if already allowed), 403 otherwise.
   (`focus` is the only action that may switch the user's desktop; `desktop` restores a minimized window after moving it, without activating it)
 - `POST /api/sessions/{id}/resize` `{cols, rows}`
 - `GET /api/desktops` → `{desktops:[{index, id, name, current}]}`
@@ -196,7 +201,7 @@ All output is also logged continuously (setting `log_dir`, default `<install>\lo
 
 ## MCP tools
 `list_sessions, open_session, send_input, exec_command, read_screen,
-read_output, wait_for, window, save_output, upload_file, download_file, close_session, reconnect_session,
+read_output, wait_for, request_access, window, save_output, upload_file, download_file, close_session, reconnect_session,
 disconnect_session, search_archive, read_archived_log, get_settings,
 update_settings, list_desktops,
 list_saved_sessions` — same semantics as above.

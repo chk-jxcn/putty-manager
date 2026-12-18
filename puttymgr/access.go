@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -111,19 +112,44 @@ type AccessError struct{ Msg string }
 
 func (e *AccessError) Error() string { return e.Msg }
 
+// consentWait is one question shown in PuTTY. Several agent requests
+// may wait for the same answer. The question has no time limit: it stays
+// until the user answers, or until every request waiting for it has gone
+// (the agent disconnected or gave up), which closes the dialog.
 type consentWait struct {
-	done     chan struct{}
-	decision string // allow | deny | timeout | error
-	err      error
+	done      chan struct{}
+	decision  string // allow | deny | cancelled | error
+	err       error
+	waiters   int                // requests waiting (guarded by s.mu)
+	cancel    context.CancelFunc // withdraws the question
+	cancelled bool               // withdrawn; new requests ask again
 }
 
-const consentTimeout = 60 * time.Second
+// maxConsentTimeout caps the limit an agent may ask for.
+const maxConsentTimeout = time.Hour
 
 // Authorize checks (and if needed asks the user) whether caller may
-// perform action on s. It blocks while the PuTTY dialog is open.
-func (m *Manager) Authorize(s *Session, c *Caller, action string) error {
+// perform action on s. It blocks while the PuTTY dialog is open, until
+// the user answers, the configured time limit passes, or ctx (the
+// agent's request) ends.
+func (m *Manager) Authorize(ctx context.Context, s *Session, c *Caller, action string) error {
+	return m.AuthorizeWithin(ctx, s, c, action, 0)
+}
+
+// AuthorizeWithin is Authorize with the caller's own time limit
+// (0: the consent_timeout_seconds setting).
+func (m *Manager) AuthorizeWithin(ctx context.Context, s *Session, c *Caller, action string, timeout time.Duration) error {
 	if c == nil || c.IsUser() {
 		return nil
+	}
+	if timeout <= 0 {
+		timeout = time.Duration(m.conf().ConsentTimeoutSeconds) * time.Second
+	}
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
+	if timeout > maxConsentTimeout {
+		timeout = maxConsentTimeout
 	}
 	s.mu.Lock()
 	if s.AgentControl {
@@ -140,11 +166,14 @@ func (m *Manager) Authorize(s *Session, c *Caller, action string) error {
 		return &AccessError{fmt.Sprintf("agent access to session %s is off and its PuTTY window is closed; the user can allow it with the session's switch in the PuTTY Manager web UI", id)}
 	}
 	cw := s.consent
-	owner := cw == nil
+	owner := cw == nil || cw.cancelled
+	var askCtx context.Context
 	if owner {
 		cw = &consentWait{done: make(chan struct{})}
+		askCtx, cw.cancel = context.WithCancel(context.Background())
 		s.consent = cw
 	}
+	cw.waiters++
 	target := s.Host
 	if s.User != "" {
 		target = s.User + "@" + target
@@ -153,23 +182,34 @@ func (m *Manager) Authorize(s *Session, c *Caller, action string) error {
 		"Agent:\t%s\nVia:\t%s\nFrom:\t%s\nSession:\t%s  %s  %s\nRequest:\t%s\n\n"+
 		"Allow agents to read and control this session?\n\n"+
 		"Yes: allow (until you turn it off with the session's switch in PuTTY Manager)\n"+
-		"No: deny this agent\n\n(This question closes by itself after %d seconds.)",
-		c.Name, c.Via, c.Addr, id, s.Proto, target, action, int(consentTimeout/time.Second))
+		"No: deny this agent\n\n(This question closes after %s, or earlier if the agent gives up.)",
+		c.Name, c.Via, c.Addr, id, s.Proto, target, action, humanDuration(timeout))
 	s.mu.Unlock()
+
+	// The request waits until the user answers, its time limit passes or
+	// the agent goes away; the dialog closes once no request waits for it.
+	ctx, stop := context.WithTimeout(ctx, timeout)
+	defer stop()
 
 	if owner {
 		m.logf("session %s: asking the user to allow %s (%s)", id, c.Label(), action)
 		go func() {
-			raw, err := s.Request(consentTimeout+10*time.Second, "askcontrol", text,
-				fmt.Sprint(int(consentTimeout/time.Millisecond)))
+			raw, err := s.RequestCtx(askCtx, "askcontrol", text)
 			var resp struct {
 				Decision string `json:"decision"`
 			}
 			decision := "error"
-			if err == nil {
+			if askCtx.Err() != nil {
+				// Every waiting request has gone: close the dialog.
+				decision, err = "cancelled", nil
+				if _, cerr := s.Request(5*time.Second, "cancelask"); cerr != nil {
+					m.logf("session %s: closing the access dialog: %v", id, cerr)
+				}
+			} else if err == nil {
 				json.Unmarshal(raw, &resp)
 				decision = resp.Decision
 			}
+			cw.cancel()
 			s.mu.Lock()
 			switch decision {
 			case "allow":
@@ -181,7 +221,9 @@ func (m *Manager) Authorize(s *Session, c *Caller, action string) error {
 				}
 				s.denied[c.Key()] = true
 			}
-			s.consent = nil
+			if s.consent == cw {
+				s.consent = nil
+			}
 			s.changed()
 			s.mu.Unlock()
 			cw.decision, cw.err = decision, err
@@ -190,17 +232,72 @@ func (m *Manager) Authorize(s *Session, c *Caller, action string) error {
 			m.listChanged()
 		}()
 	}
-	<-cw.done
+	select {
+	case <-cw.done:
+	case <-ctx.Done():
+		s.mu.Lock()
+		cw.waiters--
+		if cw.waiters == 0 && !cw.cancelled {
+			select {
+			case <-cw.done:
+			default:
+				cw.cancelled = true
+				cw.cancel()
+				m.logf("session %s: access request withdrawn (%s went away)", id, c.Label())
+			}
+		}
+		s.mu.Unlock()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return &AccessError{fmt.Sprintf("the user did not answer the access request for session %s within %s", id, humanDuration(timeout))}
+		}
+		return &AccessError{fmt.Sprintf("the access request for session %s was withdrawn: %v", id, ctx.Err())}
+	}
+	s.mu.Lock()
+	cw.waiters--
+	s.mu.Unlock()
 	switch cw.decision {
 	case "allow":
 		return nil
 	case "deny":
 		return &AccessError{fmt.Sprintf("the user denied agent access to session %s", id)}
-	case "timeout":
-		return &AccessError{fmt.Sprintf("the user did not answer the access request for session %s within %d seconds", id, int(consentTimeout/time.Second))}
+	case "cancelled":
+		return &AccessError{fmt.Sprintf("the access request for session %s was withdrawn", id)}
 	default:
 		return &AccessError{fmt.Sprintf("could not ask the user for access to session %s: %v", id, cw.err)}
 	}
+}
+
+func humanDuration(d time.Duration) string {
+	if d%time.Minute == 0 {
+		if d == time.Minute {
+			return "1 minute"
+		}
+		return fmt.Sprintf("%d minutes", int(d/time.Minute))
+	}
+	return fmt.Sprintf("%d seconds", int(d/time.Second))
+}
+
+// requestAccess: POST /api/sessions/{id}/request_access {"timeout_ms": N}
+// asks the user (if needed) and blocks until they answer, the limit
+// passes or the agent disconnects (which closes the dialog).
+func (a *API) requestAccess(w http.ResponseWriter, r *http.Request) {
+	s := a.session(w, r)
+	if s == nil {
+		return
+	}
+	var body struct {
+		TimeoutMS int `json:"timeout_ms"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	if err := a.m.AuthorizeWithin(r.Context(), s, callerOf(r), "request access",
+		time.Duration(body.TimeoutMS)*time.Millisecond); err != nil {
+		writeErr(w, 403, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "agent_control": true, "session": s.View()})
 }
 
 // SetAgentControl is the user's switch. Flipping it clears remembered
@@ -232,7 +329,7 @@ func (a *API) gated(w http.ResponseWriter, r *http.Request, action string) *Sess
 	if s == nil {
 		return nil
 	}
-	if err := a.m.Authorize(s, callerOf(r), action); err != nil {
+	if err := a.m.Authorize(r.Context(), s, callerOf(r), action); err != nil {
 		writeErr(w, 403, err)
 		return nil
 	}

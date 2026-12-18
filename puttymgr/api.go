@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
 	"embed"
 	"encoding/base64"
@@ -27,6 +28,7 @@ type API struct {
 	m      *Manager
 	caller *Caller // MCP: the calling agent
 	tool   string  // MCP: the tool being called
+	ctx    context.Context // MCP: the request (ends if the agent disconnects)
 }
 
 func (a *API) Routes() http.Handler {
@@ -64,6 +66,7 @@ func (a *API) Routes() http.Handler {
 	mux.HandleFunc("POST /api/sessions/{id}/wait", auth(a.wait))
 	mux.HandleFunc("POST /api/sessions/{id}/exec", auth(a.exec))
 	mux.HandleFunc("POST /api/sessions/{id}/window", auth(a.window))
+	mux.HandleFunc("POST /api/sessions/{id}/request_access", auth(a.requestAccess))
 	mux.HandleFunc("POST /api/sessions/{id}/resize", auth(a.resize))
 	mux.HandleFunc("GET /api/sessions/{id}/stream", auth(a.stream))
 	mux.HandleFunc("GET /api/desktops", auth(func(w http.ResponseWriter, r *http.Request) {
@@ -251,7 +254,7 @@ func (a *API) patchSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if body.Name != nil {
-		if err := a.m.Authorize(s, callerOf(r), "rename"); err != nil {
+		if err := a.m.Authorize(r.Context(), s, callerOf(r), "rename"); err != nil {
 			writeErr(w, 403, err)
 			return
 		}

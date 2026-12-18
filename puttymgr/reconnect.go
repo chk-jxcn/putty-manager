@@ -225,7 +225,7 @@ func (a *API) reconnect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err)
 		return
 	}
-	if err := a.m.Authorize(s, callerOf(r), "reconnect"); err != nil {
+	if err := a.m.Authorize(r.Context(), s, callerOf(r), "reconnect"); err != nil {
 		writeErr(w, 403, err)
 		return
 	}

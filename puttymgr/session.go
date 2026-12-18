@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"bufio"
 	"encoding/json"
 	"errors"
@@ -236,6 +237,17 @@ type puttyResp struct {
 
 // Request sends a command to the PuTTY window and waits for its reply.
 func (s *Session) Request(timeout time.Duration, cmd string, args ...string) (json.RawMessage, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	raw, err := s.RequestCtx(ctx, cmd, args...)
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("PuTTY did not answer within %v (a modal dialog may be open in the window)", timeout)
+	}
+	return raw, err
+}
+
+// RequestCtx is Request that waits until ctx ends instead of a timeout.
+func (s *Session) RequestCtx(ctx context.Context, cmd string, args ...string) (json.RawMessage, error) {
 	s.mu.Lock()
 	if !s.Online || s.conn == nil {
 		s.mu.Unlock()
@@ -269,8 +281,6 @@ func (s *Session) Request(timeout time.Duration, cmd string, args ...string) (js
 		return nil, err
 	}
 
-	t := time.NewTimer(timeout)
-	defer t.Stop()
 	select {
 	case raw, ok := <-ch:
 		if !ok {
@@ -282,11 +292,11 @@ func (s *Session) Request(timeout time.Duration, cmd string, args ...string) (js
 			return raw, errors.New(r.Error)
 		}
 		return raw, nil
-	case <-t.C:
+	case <-ctx.Done():
 		s.mu.Lock()
 		delete(s.pending, id)
 		s.mu.Unlock()
-		return nil, fmt.Errorf("PuTTY did not answer within %v (a modal dialog may be open in the window)", timeout)
+		return nil, ctx.Err()
 	}
 }
 

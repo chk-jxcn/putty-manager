@@ -109,7 +109,7 @@ func (a *API) sess(args map[string]any) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := a.m.Authorize(s, a.caller, toolAction(a.tool, args)); err != nil {
+	if err := a.m.Authorize(a.ctx, s, a.caller, toolAction(a.tool, args)); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -303,6 +303,26 @@ func init() {
 			},
 		},
 		{
+			Name: "request_access",
+			Description: "Ask the user for access to a session whose agent_control is false (a window the user opened). PuTTY shows the user a dialog; this call blocks until they answer, timeout_ms passes or you cancel the call (the dialog then closes). " +
+				"Returns at once if access is already allowed. Other tools ask the same way on first use, with the configured limit (10 minutes by default).",
+			InputSchema: obj(map[string]any{
+				"session":    sessionProp,
+				"timeout_ms": num("How long to wait for the user's answer (default: the manager's setting, 10 minutes; max 1 hour)."),
+			}, "session"),
+			handler: func(a *API, args map[string]any) (any, error) {
+				s, err := a.m.Get(argStr(args, "session"))
+				if err != nil {
+					return nil, err
+				}
+				if err := a.m.AuthorizeWithin(a.ctx, s, a.caller, "request access",
+					time.Duration(argInt(args, "timeout_ms"))*time.Millisecond); err != nil {
+					return nil, err
+				}
+				return map[string]any{"agent_control": true, "session": s.View()}, nil
+			},
+		},
+		{
 			Name:        "window",
 			Description: "Control the PuTTY window: info, show, focus (brings it to front, switching desktop if needed), minimize, maximize, hide, desktop (move it to virtual desktop N).",
 			InputSchema: obj(map[string]any{
@@ -385,7 +405,7 @@ func init() {
 				if err != nil {
 					return nil, err
 				}
-				if err := a.m.Authorize(s, a.caller, toolAction(a.tool, args)); err != nil {
+				if err := a.m.Authorize(a.ctx, s, a.caller, toolAction(a.tool, args)); err != nil {
 					return nil, err
 				}
 				var req ReconnectRequest
@@ -603,7 +623,7 @@ func (a *API) mcp(w http.ResponseWriter, r *http.Request) {
 		mcpClients.Store(sid, name)
 		w.Header().Set("Mcp-Session-Id", sid)
 	}
-	a = &API{m: a.m, caller: callerOf(r)}
+	a = &API{m: a.m, caller: callerOf(r), ctx: r.Context()}
 	trim := strings.TrimSpace(string(raw))
 	if strings.HasPrefix(trim, "[") {
 		var batch []rpcReq

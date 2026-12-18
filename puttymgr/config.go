@@ -41,46 +41,51 @@ type Config struct {
 	ExecTimeoutMS int    `json:"exec_timeout_ms"`
 	ExecIdleMS    int    `json:"exec_idle_ms"`
 
+	// How long an agent request waits for the user to answer the access
+	// dialog of a window the user opened (seconds).
+	ConsentTimeoutSeconds int `json:"consent_timeout_seconds"`
+
 	// File transfers (ZMODEM rz/sz).
 	ZmodemEnabled bool   `json:"zmodem_enabled"` // handle rz/sz typed in the terminal
 	DownloadDir   string `json:"download_dir"`   // where received files go
 
 	// Session output logs.
-	LogEnabled     bool   `json:"log_enabled"`
-	LogDir         string `json:"log_dir"`
-	LogRotateMB    int    `json:"log_rotate_mb"`     // rotate when the file reaches this size; 0 = no size limit
-	LogRotateDaily bool   `json:"log_rotate_daily"`  // also rotate at midnight
-	LogCompress    bool   `json:"log_compress"`      // gzip rotated / finished log files
-	LogKeepFiles   int    `json:"log_keep_files"`    // rotated files kept per session; 0 = unlimited
-	LogSessionMaxMB int   `json:"log_session_max_mb"` // per-session log limit on disk; 0 = unlimited
-	LogMaxAgeDays  int    `json:"log_max_age_days"`  // delete log files older than this; 0 = never
-	LogMaxTotalMB  int    `json:"log_max_total_mb"`  // delete oldest files above this total; 0 = unlimited
+	LogEnabled      bool   `json:"log_enabled"`
+	LogDir          string `json:"log_dir"`
+	LogRotateMB     int    `json:"log_rotate_mb"`      // rotate when the file reaches this size; 0 = no size limit
+	LogRotateDaily  bool   `json:"log_rotate_daily"`   // also rotate at midnight
+	LogCompress     bool   `json:"log_compress"`       // gzip rotated / finished log files
+	LogKeepFiles    int    `json:"log_keep_files"`     // rotated files kept per session; 0 = unlimited
+	LogSessionMaxMB int    `json:"log_session_max_mb"` // per-session log limit on disk; 0 = unlimited
+	LogMaxAgeDays   int    `json:"log_max_age_days"`   // delete log files older than this; 0 = never
+	LogMaxTotalMB   int    `json:"log_max_total_mb"`   // delete oldest files above this total; 0 = unlimited
 }
 
 func defaultConfig() *Config {
 	return &Config{
-		Listen:            "127.0.0.1:8765",
-		LinkPort:          8766,
-		HostKeyPolicy:     "accept-new",
-		KeepExitedSeconds: 3600,
-		ArchiveKeepDays:   180,
-		DefaultDesktop:    2,
-		RememberPasswords: true,
-		OutputBufferMB:    8,
-		ExecPrompt:        `[$#>%][ \t]*$`,
-		ExecTimeoutMS:     60000,
-		ExecIdleMS:        10000,
-		ZmodemEnabled:     true,
-		DownloadDir:       defaultDownloadDir(),
-		LogEnabled:        true,
-		LogDir:            defaultLogDir(),
-		LogRotateMB:       10,
-		LogRotateDaily:    true,
-		LogCompress:       true,
-		LogKeepFiles:      0,
-		LogSessionMaxMB:   500,
-		LogMaxAgeDays:     30,
-		LogMaxTotalMB:     2048,
+		Listen:                "127.0.0.1:8765",
+		LinkPort:              8766,
+		HostKeyPolicy:         "accept-new",
+		KeepExitedSeconds:     3600,
+		ArchiveKeepDays:       180,
+		DefaultDesktop:        2,
+		RememberPasswords:     true,
+		OutputBufferMB:        8,
+		ExecPrompt:            `[$#>%][ \t]*$`,
+		ExecTimeoutMS:         60000,
+		ExecIdleMS:            10000,
+		ConsentTimeoutSeconds: 600,
+		ZmodemEnabled:         true,
+		DownloadDir:           defaultDownloadDir(),
+		LogEnabled:            true,
+		LogDir:                defaultLogDir(),
+		LogRotateMB:           10,
+		LogRotateDaily:        true,
+		LogCompress:           true,
+		LogKeepFiles:          0,
+		LogSessionMaxMB:       500,
+		LogMaxAgeDays:         30,
+		LogMaxTotalMB:         2048,
 	}
 }
 

@@ -812,16 +812,14 @@ mgr_specials[] = {
  * worker thread, so this window keeps working and the box appears on
  * the desktop the user is on; the answer reaches the main thread
  * through a handle wait. "No" is the default button so a stray Enter
- * never grants access, and the box closes itself after the timeout.
+ * never grants access. The box has no time limit of its own: the
+ * manager withdraws it ("cancelask") when the agent's request times out
+ * or the agent goes away.
  */
-typedef int (WINAPI *MessageBoxTimeoutW_fn)(HWND, LPCWSTR, LPCWSTR, UINT,
-                                            WORD, DWORD);
-
 static struct {
     bool active;
     char *reply_id;
     wchar_t *text, *caption;
-    DWORD timeout_ms;
     int result;
     HANDLE thread, done;
     HandleWait *hw;
@@ -832,9 +830,13 @@ static struct {
  * lock (this process is in the background), which only flashes the
  * taskbar button. So the box's window is caught as it activates within
  * this thread, and once the modal loop runs it is brought forward with
- * the input-attach method the "focus" command uses. */
+ * the input-attach method the "focus" command uses. The same thread
+ * timer closes the box when the manager withdraws the question
+ * (EndDialog has to be called on the box's own thread). */
 static HHOOK mgr_ask_hook;
 static HWND mgr_ask_box;
+static volatile LONG mgr_ask_cancel;
+static bool mgr_ask_raised;
 
 static LRESULT CALLBACK mgr_ask_cbt(int code, WPARAM wp, LPARAM lp)
 {
@@ -843,11 +845,17 @@ static LRESULT CALLBACK mgr_ask_cbt(int code, WPARAM wp, LPARAM lp)
     return CallNextHookEx(mgr_ask_hook, code, wp, lp);
 }
 
-static void CALLBACK mgr_ask_raise(HWND hwnd, UINT msg, UINT_PTR id,
-                                   DWORD now)
+static void CALLBACK mgr_ask_tick(HWND hwnd, UINT msg, UINT_PTR id,
+                                  DWORD now)
 {
-    KillTimer(NULL, id);
-    if (mgr_ask_box && IsWindow(mgr_ask_box)) {
+    if (!mgr_ask_box || !IsWindow(mgr_ask_box))
+        return;
+    if (InterlockedCompareExchange(&mgr_ask_cancel, 0, 0)) {
+        EndDialog(mgr_ask_box, IDCANCEL);
+        return;
+    }
+    if (!mgr_ask_raised) {
+        mgr_ask_raised = true;
         SetWindowPos(mgr_ask_box, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         mgr_focus_window(mgr_ask_box);
@@ -856,16 +864,16 @@ static void CALLBACK mgr_ask_raise(HWND hwnd, UINT msg, UINT_PTR id,
 
 static DWORD WINAPI mgr_ask_thread(LPVOID param)
 {
-    MessageBoxTimeoutW_fn fn = (MessageBoxTimeoutW_fn)GetProcAddress(
-        GetModuleHandleA("user32.dll"), "MessageBoxTimeoutW");
     UINT flags = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 |
         MB_TOPMOST | MB_SETFOREGROUND;
     mgr_ask_box = NULL;
+    mgr_ask_raised = false;
     mgr_ask_hook = SetWindowsHookEx(WH_CBT, mgr_ask_cbt, NULL,
                                     GetCurrentThreadId());
-    SetTimer(NULL, 0, 50, mgr_ask_raise);  /* runs inside the modal loop */
-    mgr_ask.result = fn(NULL, mgr_ask.text, mgr_ask.caption, flags, 0,
-                        mgr_ask.timeout_ms);
+    /* Runs inside the box's modal loop. */
+    UINT_PTR timer = SetTimer(NULL, 0, 50, mgr_ask_tick);
+    mgr_ask.result = MessageBoxW(NULL, mgr_ask.text, mgr_ask.caption, flags);
+    KillTimer(NULL, timer);
     if (mgr_ask_hook)
         UnhookWindowsHookEx(mgr_ask_hook);
     mgr_ask_hook = NULL;
@@ -877,7 +885,7 @@ static DWORD WINAPI mgr_ask_thread(LPVOID param)
 static void mgr_ask_finished(void *ctx)
 {
     const char *decision = mgr_ask.result == IDYES ? "allow" :
-        mgr_ask.result == IDNO ? "deny" : "timeout";
+        mgr_ask.result == IDNO ? "deny" : "cancelled";
     if (mgr_ask.result == IDYES)
         mgr.agentctl = true;
     char *extra = dupprintf("\"decision\":\"%s\"", decision);
@@ -891,11 +899,12 @@ static void mgr_ask_finished(void *ctx)
     sfree(mgr_ask.text);
     sfree(mgr_ask.caption);
     memset(&mgr_ask, 0, sizeof(mgr_ask));
+    InterlockedExchange(&mgr_ask_cancel, 0);
 }
 
-/* askcontrol <text> [timeout_ms]: replies {"decision": allow|deny|timeout}
- * once the user has answered. */
-static void mgr_ask_start(const char *id, const char *text, DWORD timeout)
+/* askcontrol <text>: replies {"decision": allow|deny|cancelled} once the
+ * user has answered or the question was withdrawn. */
+static void mgr_ask_start(const char *id, const char *text)
 {
     if (mgr.agentctl) {
         mgr_reply_ok(id, "\"decision\":\"allow\"");
@@ -905,14 +914,22 @@ static void mgr_ask_start(const char *id, const char *text, DWORD timeout)
         mgr_reply_err(id, "an access request is already shown");
         return;
     }
+    InterlockedExchange(&mgr_ask_cancel, 0);
     mgr_ask.active = true;
     mgr_ask.reply_id = dupstr(id);
     mgr_ask.text = dup_mb_to_wc(CP_UTF8, text);
     mgr_ask.caption = dup_mb_to_wc(CP_UTF8, "PuTTY - agent access request");
-    mgr_ask.timeout_ms = timeout ? timeout : 60000;
     mgr_ask.done = CreateEvent(NULL, TRUE, FALSE, NULL);
     mgr_ask.hw = add_handle_wait(mgr_ask.done, mgr_ask_finished, NULL);
     mgr_ask.thread = CreateThread(NULL, 0, mgr_ask_thread, NULL, 0, NULL);
+}
+
+/* cancelask: withdraw the question shown by askcontrol, if any. */
+static void mgr_ask_cancel_cmd(const char *id)
+{
+    if (mgr_ask.active)
+        InterlockedExchange(&mgr_ask_cancel, 1);
+    mgr_reply_ok(id, mgr_ask.active ? "\"closing\":true" : "\"closing\":false");
 }
 
 /* ----------------------------------------------------------------------
@@ -1248,10 +1265,12 @@ static void mgr_handle_command(int argc, strbuf **argv)
                      "\"agentctl\":false");
     } else if (!strcmp(cmd, "askcontrol")) {
         if (argc < 3) {
-            mgr_reply_err(id, "usage: askcontrol text [timeout_ms]");
+            mgr_reply_err(id, "usage: askcontrol text");
             return;
         }
-        mgr_ask_start(id, argv[2]->s, argc > 3 ? atoi(argv[3]->s) : 0);
+        mgr_ask_start(id, argv[2]->s);
+    } else if (!strcmp(cmd, "cancelask")) {
+        mgr_ask_cancel_cmd(id);
     } else if (!strcmp(cmd, "disconnect")) {
         if (!be) {
             mgr_reply_err(id, "session is not connected");

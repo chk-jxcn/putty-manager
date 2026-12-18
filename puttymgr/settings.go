@@ -89,6 +89,8 @@ func settingDefs() []SettingDef {
 		{Key: "exec_timeout_ms", Group: "Agent", Type: "int", Label: "exec timeout", Default: d.ExecTimeoutMS, Min: ip(1000), Max: ip(3600000), Unit: "ms"},
 		{Key: "exec_idle_ms", Group: "Agent", Type: "int", Label: "exec idle time", Default: d.ExecIdleMS, Min: ip(200), Max: ip(600000), Unit: "ms",
 			Help: "If no prompt appears, exec returns after output has been quiet this long (reason=idle)."},
+		{Key: "consent_timeout_seconds", Group: "Agent", Type: "int", Label: "Access request timeout", Default: d.ConsentTimeoutSeconds, Min: ip(10), Max: ip(3600), Unit: "s",
+			Help: "How long an agent's request waits for you to answer PuTTY's access dialog (windows you opened). The dialog closes when the time is up or the agent disconnects. An agent can pass its own limit to request_access."},
 
 		// Network & security
 		{Key: "listen", Group: "Network & security", Type: "string", Label: "Web/API listen address", Default: d.Listen, Restart: true,

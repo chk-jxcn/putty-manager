@@ -96,7 +96,7 @@ URL 里的 token 是固定的（`config.json` 的 `link_token`），管理器重
 ## Agent 控制权限
 
 - 每个会话有一个 **agent control** 开关（Web 会话列表每行最前面）。Agent 打开的窗口默认打开；你自己打开的 PuTTY 默认关闭。
-- 开关关闭时，Agent 第一次读取或操作这个会话（看屏幕、读输出、输入、exec、窗口操作、重连、关闭…），PuTTY 会弹出对话框，写明是哪个 Agent（MCP 客户端名称 / `X-Agent-Name`）、从哪里来（地址、MCP 还是 HTTP）、要做什么。默认按钮是 **No**，误按回车不会放行；60 秒没人回答自动关闭（视为拒绝）。对话框出现在你当前所在的桌面，不会切换桌面。
+- 开关关闭时，Agent 第一次读取或操作这个会话（看屏幕、读输出、输入、exec、窗口操作、重连、关闭…），PuTTY 会弹出对话框，写明是哪个 Agent（MCP 客户端名称 / `X-Agent-Name`）、从哪里来（地址、MCP 还是 HTTP）、要做什么。默认按钮是 **No**，误按回车不会放行。Agent 的请求会一直等你回答，最长等 `consent_timeout_seconds`（默认 10 分钟，可在设置里改；Agent 也可以先调 `request_access` 自己指定 `timeout_ms`）。超时、或者 Agent 取消请求、断开连接，对话框就自动关闭（视为没有授权）。对话框出现在你当前所在的桌面，不会切换桌面。
 - 选 Yes：开关自动打开，之后所有 Agent 都可以直接使用这个会话。选 No：这个 Agent 对这个会话的请求直接被拒绝，不再弹窗，直到你在 Web 上切换一次开关。
 - 开关状态保存在 PuTTY 进程里，管理器重启后不会丢失。
 - 只有你（Web UI）能改开关。Web UI 和托盘使用独立的 **web token**（`config.json` 的 `web_token`，从托盘打开 Web 会自动登录），Agent 用的是 API token，看不到 web token，也不能修改开关。用 API token 打开 Web 页面时，页面顶部会提示并锁住开关。
@@ -110,7 +110,7 @@ Web UI 右上角 **Settings**，或 Agent 通过 `GET/PATCH /api/settings`、MCP
 |------|------|
 | General | `putty_path`、`default_desktop`（默认 2，-1 = 当前桌面）、`hostkey_policy`、`keep_exited_seconds`、`remember_passwords`、`autostart` |
 | Logs | `log_enabled`、`log_dir`、`log_rotate_mb`（默认 10）、`log_rotate_daily`（默认开）、`log_compress`（默认开，gzip）、`log_keep_files`、`log_max_age_days`（默认 30）、`log_max_total_mb`（默认 2048） |
-| Agent | `output_buffer_mb`、`exec_prompt`、`exec_timeout_ms`、`exec_idle_ms` |
+| Agent | `output_buffer_mb`、`exec_prompt`、`exec_timeout_ms`、`exec_idle_ms`、`consent_timeout_seconds` |
 | Network & security | `listen`、`link_port`（这两项需重启管理器，Web 里有「Restart manager now」按钮，或 `POST /api/restart`）、API token（Agent 用）、web token（你用，Agent 看不到） |
 
 除 `listen`/`link_port` 外都立即生效。修改 `log_dir` 后，正在写的日志马上切到新目录。
