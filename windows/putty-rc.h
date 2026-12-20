@@ -16,6 +16,7 @@
 #define IDD_HOSTKEY      114
 #define IDD_HK_MOREINFO  116
 #define IDD_CA_CONFIG    117
+#define IDD_MGR_HUMANREVIEW 118
 
 #define IDN_LIST        1001
 #define IDN_COPY        1002
@@ -44,6 +45,15 @@
 #define IDC_HKI_SHA256  1000
 #define IDC_HKI_MD5     1001
 #define IDC_HKI_PUBKEY  1002
+
+/* PuTTY Manager: human review of an agent's input (mgrlink.c) */
+#define IDC_MR_TEXT      1101
+#define IDC_MR_NOTELABEL 1102
+#define IDC_MR_NOTE      1103
+#define IDC_MR_BAR       1104
+#define IDC_MR_LEFT      1105
+#define IDC_MR_APPROVE   1106
+#define IDC_MR_REJECT    1107
 
 #define ID_CUSTOM_CHMFILE 2000
 #define TYPE_CUSTOM_CHMFILE 2000

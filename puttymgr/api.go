@@ -77,6 +77,7 @@ func (a *API) Routes() http.Handler {
 	mux.HandleFunc("DELETE /api/reviewers/{rid}", auth(a.stopReviewer))
 	mux.HandleFunc("GET /api/reviewers/{rid}/next", auth(a.nextReview))
 	mux.HandleFunc("POST /api/reviews/{vid}", auth(a.submitReview))
+	mux.HandleFunc("POST /api/reviews/{vid}/human", auth(a.humanReview))
 	mux.HandleFunc("GET /api/commands", auth(a.commandHistory))
 	mux.HandleFunc("POST /api/sessions/{id}/resize", auth(a.resize))
 	mux.HandleFunc("GET /api/sessions/{id}/stream", auth(a.stream))

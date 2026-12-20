@@ -91,6 +91,8 @@ func settingDefs() []SettingDef {
 			Help: "If no prompt appears, exec returns after output has been quiet this long (reason=idle)."},
 		{Key: "review_timeout_seconds", Group: "Agent", Type: "int", Label: "Review timeout", Default: d.ReviewTimeoutSeconds, Min: ip(10), Max: ip(3600), Unit: "s",
 			Help: "How long reviewer agents have to approve an agent's input. A reviewer that has not answered by then counts as a rejection."},
+		{Key: "human_review_timeout_seconds", Group: "Agent", Type: "int", Label: "Human review timeout", Default: d.HumanReviewTimeoutSeconds, Min: ip(10), Max: ip(3600), Unit: "s",
+			Help: "How long you have to answer when a reviewer asks for your review. No answer rejects the input. Writing a note in the dialog stops the timer."},
 		{Key: "reviewer_idle_seconds", Group: "Agent", Type: "int", Label: "Reviewer idle limit", Default: d.ReviewerIdleSeconds, Min: ip(30), Max: ip(3600), Unit: "s",
 			Help: "A reviewer that has not asked for work (next_review) for this long, and has nothing to decide, is dropped."},
 		{Key: "consent_timeout_seconds", Group: "Agent", Type: "int", Label: "Access request timeout", Default: d.ConsentTimeoutSeconds, Min: ip(10), Max: ip(3600), Unit: "s",

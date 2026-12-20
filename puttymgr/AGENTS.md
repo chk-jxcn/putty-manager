@@ -97,6 +97,19 @@ An agent can act as a reviewer:
 3. `submit_review {reviewer_id, review_id, approve, reason}`. A rejection
    needs a reason; the sending agent gets it. The input runs only when every
    reviewer approved.
+   **Ask the user** only when you cannot tell whether the input is risky,
+   or it is risky but reasonable for the task:
+   `request_human_review {reviewer_id, review_id, question, timeout_ms?}`.
+   PuTTY shows the user the commands and your question; they approve or
+   reject and may write a note (a reason, or a rule for reviews like this).
+   The call blocks until they answer (default limit
+   `human_review_timeout_seconds` = 300; no answer = reject; the timer
+   stops once the user starts writing a note) and returns
+   `{decision: approve|reject|timeout|cancelled|error, note}`. Then submit
+   your own decision: after reject or timeout you can only reject. The
+   note is for you; quote it in your `reason` only if the agent should
+   see it (other agents cannot read it in `command_history`), and keep the
+   rules the user gives you.
 4. `stop_review {reviewer_id}` when done (reviews still waiting for you are
    rejected).
 
@@ -217,7 +230,7 @@ All output is also logged continuously (setting `log_dir`, default `<install>\lo
 ### Settings
 - `GET /api/settings` → `{settings, defs, config_file, restart_required}` — `defs` describes every key (type, min/max, unit, default, help, restart).
 - `PATCH /api/settings` `{"log_dir": "D:\\logs", "log_rotate_mb": 20}` → validated, saved, applied immediately except `listen`/`link_port` (listed in `restart_required`; then `POST /api/restart`).
-- Keys: `putty_path, default_desktop, hostkey_policy, keep_exited_seconds, remember_passwords, autostart, log_enabled, log_dir, log_rotate_mb, log_rotate_daily, log_compress, log_keep_files, log_max_age_days, log_max_total_mb, output_buffer_mb, exec_prompt, exec_timeout_ms, exec_idle_ms, consent_timeout_seconds, review_timeout_seconds, reviewer_idle_seconds, listen, link_port`.
+- Keys: `putty_path, default_desktop, hostkey_policy, keep_exited_seconds, remember_passwords, autostart, log_enabled, log_dir, log_rotate_mb, log_rotate_daily, log_compress, log_keep_files, log_max_age_days, log_max_total_mb, output_buffer_mb, exec_prompt, exec_timeout_ms, exec_idle_ms, consent_timeout_seconds, review_timeout_seconds, reviewer_idle_seconds, human_review_timeout_seconds, listen, link_port`.
 - `POST /api/settings/regenerate-token` → `{token}` (old token stops working at once). `GET /api/logs/stats`.
 - CLI: `puttymgr settings`, `puttymgr settings key=value ...`.
 
@@ -254,6 +267,7 @@ All output is also logged continuously (setting `log_dir`, default `<install>\lo
 - `DELETE /api/reviewers/{rid}` → stop reviewing
 - `GET /api/reviewers/{rid}/next?wait_ms=30000` → `{reviews: [...]}`
 - `POST /api/reviews/{review_id}` `{reviewer_id, approve, reason}`
+- `POST /api/reviews/{review_id}/human` `{reviewer_id, question, timeout_ms?}` → `{human_review: {decision, note, ...}}` (blocks)
 - `GET /api/commands?session=&agent=&host=&type=command|review|decision|reviewer&review_id=&text=&from=&to=&limit=50` → `{records}` (newest first)
 
 ### Streams (used by the web UI)
@@ -266,4 +280,4 @@ read_output, wait_for, request_access, window, save_output, upload_file, downloa
 disconnect_session, search_archive, read_archived_log, get_settings,
 update_settings, list_desktops,
 list_saved_sessions, start_review, next_review, submit_review, stop_review,
-list_reviewers, command_history` — same semantics as above.
+list_reviewers, command_history, request_human_review` — same semantics as above.

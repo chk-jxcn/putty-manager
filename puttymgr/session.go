@@ -839,6 +839,8 @@ func (s *Session) handleMsg(msg *linkMsg, raw []byte) {
 		s.changed()
 		s.mu.Unlock()
 		s.mgr.listChanged()
+	case "humanwriting":
+		s.mgr.humanWriting(s.ID)
 	case "resize":
 		s.mu.Lock()
 		s.Cols, s.Rows = msg.Cols, msg.Rows

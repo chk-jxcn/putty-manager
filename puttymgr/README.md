@@ -112,6 +112,11 @@ URL 里的 token 是固定的（`config.json` 的 `link_token`），管理器重
 - 发送命令的 Agent 的调用会一直阻塞到审阅结束，结果里带 `review` 字段；同一个会话一次只审一条，所以命令按顺序执行。要连续执行多条命令，可以用 `exec_command` 的 `commands` 一次提交，整批审阅一次后依次执行（失败就停）。
 - 审阅者在 `review_timeout_seconds`（默认 5 分钟）内没回答，按拒绝处理；超过 `reviewer_idle_seconds`（默认 3 分钟）没有领取任务的审阅者会被自动移除。
 - **审阅者只能看、只有否决权**：担任审阅者的连接（MCP 按会话区分，HTTP 按 `X-Agent-Name` 区分）是只读的。它可以查看会话（屏幕、输出、等待输出、保存输出、归档、命令日志、设置）并通过或拒绝，但不能输入、打开、关闭、重连、调整大小、改名，也不能改设置，这些请求一律返回 403 或 MCP 错误。`reviewer_id` 只有发起 `start_review` 的那个连接能用。要操作需要换一个连接，或者先调用 `stop_review`。
+- **人工审阅**：审阅者判断不了风险，或者命令有风险但看起来合理时，可以调用 `request_human_review` 请你来审。PuTTY 会弹出对话框，显示要执行的命令和审阅者的问题，下面有一个输入框，可以写原因或者给以后这类审阅的规则。你点 **Approve** 或 **Reject**，结果和你写的内容都会发回给审阅者。由审阅者决定是否把你写的内容转告给发命令的 Agent，其他 Agent 在命令日志里也看不到这段内容。
+  - 默认 `human_review_timeout_seconds`（5 分钟）内不回答，按驳回处理。对话框下方有进度条和剩余时间。
+  - **你一点进输入框，倒计时就停止**，不再超时，直到你点通过或驳回。
+  - 你驳回或者超时之后，审阅者只能驳回；你通过之后，审阅者仍然可以驳回。
+  - 发命令的 Agent 断开连接时，对话框会自动关闭。
 - 单独的 **Ctrl-C 不审阅**，保证随时能中断失控的命令。你自己在 PuTTY 或 Web 里输入的内容也不审阅。
 - Web 会话列表里，有审阅者的会话显示 **reviewed** 标记，鼠标悬停可以看到审阅者名字。
 
@@ -125,7 +130,7 @@ Web UI 右上角 **Settings**，或 Agent 通过 `GET/PATCH /api/settings`、MCP
 |------|------|
 | General | `putty_path`、`default_desktop`（默认 2，-1 = 当前桌面）、`hostkey_policy`、`keep_exited_seconds`、`remember_passwords`、`autostart` |
 | Logs | `log_enabled`、`log_dir`、`log_rotate_mb`（默认 10）、`log_rotate_daily`（默认开）、`log_compress`（默认开，gzip）、`log_keep_files`、`log_max_age_days`（默认 30）、`log_max_total_mb`（默认 2048） |
-| Agent | `output_buffer_mb`、`exec_prompt`、`exec_timeout_ms`、`exec_idle_ms`、`consent_timeout_seconds`、`review_timeout_seconds`、`reviewer_idle_seconds` |
+| Agent | `output_buffer_mb`、`exec_prompt`、`exec_timeout_ms`、`exec_idle_ms`、`consent_timeout_seconds`、`review_timeout_seconds`、`reviewer_idle_seconds`、`human_review_timeout_seconds` |
 | Network & security | `listen`、`link_port`（这两项需重启管理器，Web 里有「Restart manager now」按钮，或 `POST /api/restart`）、API token（Agent 用）、web token（你用，Agent 看不到） |
 
 除 `listen`/`link_port` 外都立即生效。修改 `log_dir` 后，正在写的日志马上切到新目录。

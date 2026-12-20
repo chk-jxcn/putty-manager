@@ -24,6 +24,7 @@
 #include "network.h"
 #include "storage.h"
 #include "mgrlink.h"
+#include "putty-rc.h"
 
 #include <commdlg.h>
 #include <commctrl.h>
@@ -1064,6 +1065,206 @@ static void mgr_ask_deadline_cmd(const char *id, DWORD timeout)
 }
 
 /* ----------------------------------------------------------------------
+ * Human review. A reviewer agent that cannot judge an agent's input (or
+ * finds it risky but reasonable) asks the user. The dialog shows what
+ * would be typed and the reviewer's question, takes an optional note,
+ * and counts down to the deadline; no answer means reject. Once the user
+ * starts writing a note (clicks or tabs into it) the countdown stops for
+ * good, and the manager is told ({"t":"humanwriting"}) so that its own
+ * limits wait too. It runs on a worker thread like the consent box, and
+ * is brought to the front the same way. The manager can withdraw it
+ * ("cancelhuman").
+ *
+ * humanreview <text> <timeout_ms>: replies {"decision": approve|reject|
+ * timeout|cancelled, "note": "..."} once closed.
+ */
+static struct {
+    bool active;
+    char *reply_id, *cancel_id;
+    wchar_t *text;
+    ULONGLONG deadline, span;
+    int result;           /* 1 approve, 2 reject, 3 timeout, 4 cancelled */
+    wchar_t *note;        /* set by the dialog thread */
+    bool writing;         /* dialog thread: the user is writing a note */
+    HANDLE thread, done, writing_ev;
+    HandleWait *hw, *writing_hw;
+} mgr_hr;
+static volatile LONG mgr_hr_cancel;
+
+static void mgr_hr_writing(void *ctx)   /* main thread */
+{
+    strbuf *sb = strbuf_new();
+    put_datapl(sb, PTRLEN_LITERAL("{\"t\":\"humanwriting\"}"));
+    mgr_send(sb);
+    delete_handle_wait(mgr_hr.writing_hw);
+    mgr_hr.writing_hw = NULL;
+}
+
+static void mgr_hr_update(HWND dlg)
+{
+    if (mgr_hr.writing)
+        return;
+    LONGLONG left = (LONGLONG)(mgr_hr.deadline - GetTickCount64());
+    if (left < 0)
+        left = 0;
+    int pos = mgr_hr.span ? (int)(left * 1000 / (LONGLONG)mgr_hr.span) : 0;
+    SendDlgItemMessage(dlg, IDC_MR_BAR, PBM_SETPOS, pos > 1000 ? 1000 : pos, 0);
+    int secs = (int)((left + 999) / 1000);
+    wchar_t buf[96];
+    _snwprintf(buf, lenof(buf), L"Time left: %d:%02d  (no answer rejects the input)",
+               secs / 60, secs % 60);
+    buf[lenof(buf) - 1] = L'\0';
+    SetDlgItemTextW(dlg, IDC_MR_LEFT, buf);
+}
+
+static void mgr_hr_take_note(HWND dlg)
+{
+    HWND e = GetDlgItem(dlg, IDC_MR_NOTE);
+    int n = GetWindowTextLengthW(e);
+    wchar_t *w = snewn(n + 1, wchar_t);
+    GetWindowTextW(e, w, n + 1);
+    w[n] = L'\0';
+    sfree(mgr_hr.note);
+    mgr_hr.note = w;
+}
+
+static INT_PTR CALLBACK mgr_hr_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+      case WM_INITDIALOG:
+        SetDlgItemTextW(dlg, IDC_MR_TEXT, mgr_hr.text);
+        SendDlgItemMessage(dlg, IDC_MR_BAR, PBM_SETRANGE32, 0, 1000);
+        mgr_hr_update(dlg);
+        SetTimer(dlg, 1, 200, NULL);
+        SetWindowPos(dlg, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        mgr_focus_window(dlg);
+        /* Focus on Reject, not the note: going into the note is the
+         * user's own step, and it stops the countdown. */
+        SetFocus(GetDlgItem(dlg, IDC_MR_REJECT));
+        return FALSE;                  /* we set the focus */
+      case WM_TIMER:
+        if (InterlockedCompareExchange(&mgr_hr_cancel, 0, 0)) {
+            EndDialog(dlg, 4);
+        } else if (!mgr_hr.writing && GetTickCount64() >= mgr_hr.deadline) {
+            mgr_hr_take_note(dlg);
+            EndDialog(dlg, 3);
+        } else {
+            mgr_hr_update(dlg);
+        }
+        return TRUE;
+      case WM_COMMAND:
+        if (LOWORD(wp) == IDC_MR_NOTE && !mgr_hr.writing &&
+            (HIWORD(wp) == EN_SETFOCUS || HIWORD(wp) == EN_CHANGE)) {
+            mgr_hr.writing = true;
+            ShowWindow(GetDlgItem(dlg, IDC_MR_BAR), SW_HIDE);
+            SetDlgItemTextW(dlg, IDC_MR_LEFT,
+                L"Timer stopped while you write. Approve or Reject when ready.");
+            SetEvent(mgr_hr.writing_ev);
+            return TRUE;
+        }
+        switch (LOWORD(wp)) {
+          case IDC_MR_APPROVE:
+            mgr_hr_take_note(dlg);
+            EndDialog(dlg, 1);
+            return TRUE;
+          case IDC_MR_REJECT:
+          case IDCANCEL:                /* Esc or the close box: reject */
+            mgr_hr_take_note(dlg);
+            EndDialog(dlg, 2);
+            return TRUE;
+        }
+        break;
+      case WM_DESTROY:
+        KillTimer(dlg, 1);
+        break;
+    }
+    return FALSE;
+}
+
+static DWORD WINAPI mgr_hr_thread(LPVOID param)
+{
+    INT_PTR r = DialogBoxParamW(hinst, MAKEINTRESOURCEW(IDD_MGR_HUMANREVIEW),
+                                NULL, mgr_hr_proc, 0);
+    mgr_hr.result = r > 0 ? (int)r : 4;
+    SetEvent(mgr_hr.done);
+    return 0;
+}
+
+static void mgr_hr_finished(void *ctx)
+{
+    static const char *const names[] = {
+        "cancelled", "approve", "reject", "timeout", "cancelled" };
+    int r = mgr_hr.result >= 1 && mgr_hr.result <= 4 ? mgr_hr.result : 4;
+    strbuf *sb = strbuf_new();
+    put_fmt(sb, "\"decision\":\"%s\",\"note\":", names[r]);
+    char *note = encode_wide_string_as_utf8(mgr_hr.note ? mgr_hr.note : L"");
+    mgr_json_str(sb, note);
+    sfree(note);
+    mgr_reply_ok(mgr_hr.reply_id, sb->s);
+    if (mgr_hr.cancel_id)
+        mgr_reply_ok(mgr_hr.cancel_id, sb->s);
+    strbuf_free(sb);
+    delete_handle_wait(mgr_hr.hw);
+    if (mgr_hr.writing_hw)
+        delete_handle_wait(mgr_hr.writing_hw);
+    WaitForSingleObject(mgr_hr.thread, INFINITE);
+    CloseHandle(mgr_hr.thread);
+    CloseHandle(mgr_hr.done);
+    CloseHandle(mgr_hr.writing_ev);
+    sfree(mgr_hr.reply_id);
+    sfree(mgr_hr.cancel_id);
+    sfree(mgr_hr.text);
+    sfree(mgr_hr.note);
+    memset(&mgr_hr, 0, sizeof(mgr_hr));
+    InterlockedExchange(&mgr_hr_cancel, 0);
+}
+
+static void mgr_hr_start(const char *id, const char *text, DWORD timeout)
+{
+    if (mgr_hr.active) {
+        mgr_reply_err(id, "a human review is already shown in this window");
+        return;
+    }
+    if (!timeout)
+        timeout = 300000;
+    /* The read-only edit control wants CRLF line ends. */
+    strbuf *t = strbuf_new();
+    for (const char *p = text; *p; p++) {
+        if (*p == '\n')
+            put_byte(t, '\r');
+        put_byte(t, *p);
+    }
+    InterlockedExchange(&mgr_hr_cancel, 0);
+    mgr_hr.active = true;
+    mgr_hr.reply_id = dupstr(id);
+    mgr_hr.text = dup_mb_to_wc(CP_UTF8, t->s);
+    strbuf_free(t);
+    mgr_hr.span = timeout;
+    mgr_hr.deadline = GetTickCount64() + timeout;
+    mgr_hr.done = CreateEvent(NULL, TRUE, FALSE, NULL);
+    mgr_hr.hw = add_handle_wait(mgr_hr.done, mgr_hr_finished, NULL);
+    mgr_hr.writing_ev = CreateEvent(NULL, TRUE, FALSE, NULL);
+    mgr_hr.writing_hw = add_handle_wait(mgr_hr.writing_ev, mgr_hr_writing, NULL);
+    mgr_hr.thread = CreateThread(NULL, 0, mgr_hr_thread, NULL, 0, NULL);
+}
+
+/* cancelhuman: withdraw the human review (answered once it is closed). */
+static void mgr_hr_cancel_cmd(const char *id)
+{
+    if (!mgr_hr.active) {
+        mgr_reply_ok(id, "\"decision\":\"none\"");
+        return;
+    }
+    if (mgr_hr.cancel_id) {
+        mgr_reply_ok(mgr_hr.cancel_id, "\"decision\":\"cancelled\"");
+        sfree(mgr_hr.cancel_id);
+    }
+    mgr_hr.cancel_id = dupstr(id);
+    InterlockedExchange(&mgr_hr_cancel, 1);
+}
+
+/* ----------------------------------------------------------------------
  * File chooser for uploads started from the terminal (remote "rz").
  * pickfiles <title> replies {"files":[...]} (empty if cancelled).
  */
@@ -1401,6 +1602,15 @@ static void mgr_handle_command(int argc, strbuf **argv)
         }
         mgr_ask_start(id, argv[2]->s,
                       argc > 3 ? strtoul(argv[3]->s, NULL, 10) : 0);
+    } else if (!strcmp(cmd, "humanreview")) {
+        if (argc < 3) {
+            mgr_reply_err(id, "usage: humanreview text [timeout_ms]");
+            return;
+        }
+        mgr_hr_start(id, argv[2]->s,
+                     argc > 3 ? strtoul(argv[3]->s, NULL, 10) : 0);
+    } else if (!strcmp(cmd, "cancelhuman")) {
+        mgr_hr_cancel_cmd(id);
     } else if (!strcmp(cmd, "cancelask")) {
         mgr_ask_cancel_cmd(id);
     } else if (!strcmp(cmd, "askdeadline")) {

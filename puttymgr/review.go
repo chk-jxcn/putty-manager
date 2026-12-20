@@ -80,8 +80,47 @@ type Review struct {
 	Reviewers   []string          `json:"reviewers"`
 	Decisions   []ReviewDecision  `json:"decisions"`
 	Outcome     string            `json:"outcome,omitempty"` // approved | rejected | timeout | withdrawn
+	Human       *HumanReview      `json:"human_review,omitempty"`
 	required    map[string]string // reviewer id -> name
 	done        chan struct{}
+	bump        chan struct{} // Deadline changed (Gate re-arms its timer)
+}
+
+// HumanReview: a reviewer asked the user (dialog in the session's PuTTY).
+type HumanReview struct {
+	RequestedBy string     `json:"requested_by"`
+	Question    string     `json:"question"`
+	Requested   time.Time  `json:"requested"`
+	Deadline    time.Time  `json:"deadline"`
+	Writing     bool       `json:"user_writing,omitempty"` // the user is writing a note: no time limit
+	Decision    string     `json:"decision,omitempty"`     // approve | reject | timeout | cancelled | error
+	Note        string     `json:"note,omitempty"`         // the user's note (for the reviewers)
+	Answered    *time.Time `json:"answered,omitempty"`
+	done        chan struct{}
+	wake        chan struct{} // Writing changed
+	cancel      context.CancelFunc
+}
+
+// snapshotLocked copies a review for use outside rv.mu.
+func (rv *Review) snapshotLocked() Review {
+	cp := *rv
+	cp.Decisions = append([]ReviewDecision(nil), rv.Decisions...)
+	cp.Reviewers = append([]string(nil), rv.Reviewers...)
+	if rv.Human != nil {
+		h := *rv.Human
+		cp.Human = &h
+	}
+	return cp
+}
+
+func (rv *Review) bumpLocked() {
+	if rv.bump == nil {
+		return
+	}
+	select {
+	case rv.bump <- struct{}{}:
+	default:
+	}
 }
 
 // CommandRecord is one line of the command log.
@@ -103,8 +142,12 @@ type CommandRecord struct {
 	ReviewerID string           `json:"reviewer_id,omitempty"`
 	Approve    *bool            `json:"approve,omitempty"`
 	Reason     string           `json:"reason,omitempty"`
-	Event      string           `json:"event,omitempty"` // reviewer: start | update | stop | expired
+	Event      string           `json:"event,omitempty"` // reviewer: start | update | stop | expired; human: request | answer
 	Sessions   []string         `json:"sessions,omitempty"`
+	Question   string           `json:"question,omitempty"` // human: the reviewer's question
+	Decision   string           `json:"decision,omitempty"` // human: approve | reject | timeout | cancelled | error
+	Note       string           `json:"note,omitempty"`     // human: the user's note
+	NoteHidden bool             `json:"note_hidden,omitempty"`
 }
 
 type reviewState struct {
@@ -262,7 +305,7 @@ var reviewerTools = map[string]bool{
 	"save_output": true, "search_archive": true, "read_archived_log": true,
 	"get_settings": true, "list_desktops": true, "list_saved_sessions": true,
 	"start_review": true, "next_review": true, "submit_review": true, "stop_review": true,
-	"list_reviewers": true, "command_history": true,
+	"list_reviewers": true, "command_history": true, "request_human_review": true,
 }
 
 func reviewerMayUseTool(tool string, args map[string]any) bool {
@@ -333,6 +376,9 @@ func (m *Manager) finishReviewLocked(rv *Review, outcome string) {
 	rv.Outcome = outcome
 	close(rv.done)
 	delete(m.rv.reviews, rv.ID)
+	if rv.Human != nil && rv.Human.Decision == "" && rv.Human.cancel != nil {
+		rv.Human.cancel() // closes the dialog
+	}
 }
 
 // pruneLocked drops reviewers that stopped polling and have nothing
@@ -499,8 +545,7 @@ func (m *Manager) reviewTasks(r *Reviewer, todo []*Review) []ReviewTask {
 	var out []ReviewTask
 	for _, rv := range todo {
 		m.rv.mu.Lock()
-		cp := *rv
-		cp.Decisions = append([]ReviewDecision(nil), rv.Decisions...)
+		cp := rv.snapshotLocked()
 		from, seen := r.seen[rv.Session]
 		recent := append([]CommandRecord(nil), m.rv.recent[rv.Session]...)
 		m.rv.mu.Unlock()
@@ -563,6 +608,16 @@ func (m *Manager) SubmitReview(c *Caller, rid, reviewID string, approve bool, re
 		m.rv.mu.Unlock()
 		return nil, fmt.Errorf("you already decided review %q", reviewID)
 	}
+	if h := rv.Human; h != nil && approve {
+		if h.Decision == "" {
+			m.rv.mu.Unlock()
+			return nil, errors.New("the user has not answered the human review yet; call request_human_review again to wait for the answer")
+		}
+		if h.Decision != "approve" {
+			m.rv.mu.Unlock()
+			return nil, fmt.Errorf("the user did not approve this in the human review (%s); you can only reject it", h.Decision)
+		}
+	}
 	d := ReviewDecision{Reviewer: r.Name, ReviewerID: rid, Approve: approve, Reason: reason, At: time.Now()}
 	rv.Decisions = append(rv.Decisions, d)
 	if !approve {
@@ -570,7 +625,7 @@ func (m *Manager) SubmitReview(c *Caller, rid, reviewID string, approve bool, re
 	} else if len(rv.undecided()) == 0 {
 		m.finishReviewLocked(rv, "approved")
 	}
-	cp := *rv
+	cp := rv.snapshotLocked()
 	m.rv.mu.Unlock()
 	a := approve
 	m.cmdLog(CommandRecord{Type: "decision", Session: rv.Session, Host: rv.Host, Agent: rv.Agent,
@@ -619,7 +674,7 @@ func (m *Manager) Gate(ctx context.Context, s *Session, c *Caller, kind string, 
 		review = &Review{ID: "v" + randHex(6), Session: s.ID, SessionName: v.Name, Host: v.Host,
 			Agent: c.Label(), Kind: kind, Commands: commands, Created: time.Now(),
 			Deadline: time.Now().Add(timeout), required: map[string]string{},
-			Decisions: []ReviewDecision{}, done: make(chan struct{})}
+			Decisions: []ReviewDecision{}, done: make(chan struct{}), bump: make(chan struct{}, 1)}
 		m.rv.mu.Lock()
 		for _, r := range revs {
 			if m.rv.reviewers[r.ID] == nil {
@@ -639,29 +694,55 @@ func (m *Manager) Gate(ctx context.Context, s *Session, c *Caller, kind string, 
 			Commands: commands, ReviewID: review.ID, Reviewers: review.Reviewers})
 		m.logf("session %s: review %s of %s's %s by %s", s.ID, review.ID, c.Label(), kind, strings.Join(review.Reviewers, ", "))
 
-		t := time.NewTimer(timeout)
-		select {
-		case <-review.done:
-		case <-t.C:
+		// The deadline moves when a reviewer asks the user, and there is
+		// none while the user is writing a note in that dialog.
+	wait:
+		for {
 			m.rv.mu.Lock()
-			if review.Outcome == "" {
-				for _, name := range review.undecided() {
-					review.Decisions = append(review.Decisions, ReviewDecision{Reviewer: name, Approve: false,
-						Reason: fmt.Sprintf("did not answer within %s", humanDuration(timeout)), At: time.Now()})
-				}
+			left := time.Until(review.Deadline)
+			writing := review.Human != nil && review.Human.Writing && review.Human.Decision == ""
+			m.rv.mu.Unlock()
+			var tc <-chan time.Time
+			var t *time.Timer
+			if !writing {
+				t = time.NewTimer(left)
+				tc = t.C
 			}
-			m.finishReviewLocked(review, "timeout")
-			m.rv.mu.Unlock()
-		case <-ctx.Done():
-			m.rv.mu.Lock()
-			m.finishReviewLocked(review, "withdrawn")
-			m.rv.mu.Unlock()
+			select {
+			case <-review.done:
+			case <-review.bump:
+				if t != nil {
+					t.Stop()
+				}
+				continue
+			case <-tc:
+				m.rv.mu.Lock()
+				if review.Outcome == "" && (time.Now().Before(review.Deadline) ||
+					(review.Human != nil && review.Human.Writing && review.Human.Decision == "")) {
+					m.rv.mu.Unlock()
+					continue
+				}
+				if review.Outcome == "" {
+					for _, name := range review.undecided() {
+						review.Decisions = append(review.Decisions, ReviewDecision{Reviewer: name, Approve: false,
+							Reason: "did not answer in time", At: time.Now()})
+					}
+				}
+				m.finishReviewLocked(review, "timeout")
+				m.rv.mu.Unlock()
+			case <-ctx.Done():
+				m.rv.mu.Lock()
+				m.finishReviewLocked(review, "withdrawn")
+				m.rv.mu.Unlock()
+			}
+			if t != nil {
+				t.Stop()
+			}
+			break wait
 		}
-		t.Stop()
 		m.rv.mu.Lock()
 		outcome := review.Outcome
-		rcopy := *review
-		rcopy.Decisions = append([]ReviewDecision(nil), review.Decisions...)
+		rcopy := review.snapshotLocked()
 		m.rv.mu.Unlock()
 		rec.ReviewID, rec.Reviewers, rec.Decisions = review.ID, review.Reviewers, rcopy.Decisions
 		if outcome != "approved" {
@@ -876,7 +957,8 @@ type HistoryQuery struct {
 }
 
 // CommandHistory searches the command log, newest first.
-func (m *Manager) CommandHistory(q HistoryQuery) ([]CommandRecord, error) {
+func (m *Manager) CommandHistory(c *Caller, q HistoryQuery) ([]CommandRecord, error) {
+	hideNotes := c != nil && !c.IsUser() && !m.IsReviewer(c)
 	var from, to time.Time
 	var err error
 	if q.From != "" {
@@ -953,6 +1035,9 @@ func (m *Manager) CommandHistory(q HistoryQuery) ([]CommandRecord, error) {
 			}
 			if (!from.IsZero() && r.Time.Before(from)) || (!to.IsZero() && r.Time.After(to)) {
 				continue
+			}
+			if hideNotes && r.Note != "" {
+				r.Note, r.NoteHidden = "", true // reviewers decide what agents hear
 			}
 			recs = append(recs, r)
 		}
@@ -1037,7 +1122,7 @@ func (a *API) commandHistory(w http.ResponseWriter, r *http.Request) {
 		Type: qv.Get("type"), ReviewID: qv.Get("review_id"), Text: qv.Get("text"),
 		From: qv.Get("from"), To: qv.Get("to")}
 	q.Limit, _ = strconv.Atoi(qv.Get("limit"))
-	recs, err := a.m.CommandHistory(q)
+	recs, err := a.m.CommandHistory(callerOf(r), q)
 	if err != nil {
 		writeErr(w, 400, err)
 		return
@@ -1093,4 +1178,235 @@ func uploadText(local []string, remoteDir string) []string {
 
 func downloadText(remote []string) []string {
 	return []string{"download_file: sz " + strings.Join(remote, " ") + "   (types `sz` in the shell)"}
+}
+
+// ---------------------------------------------------------------------
+// Human review: a reviewer asks the user.
+
+// RequestHumanReview shows the review to the user in a dialog of the
+// session's PuTTY and waits for the answer: approve or reject plus an
+// optional note, which goes to the reviewers only. No answer within the
+// limit means reject; the limit stops once the user starts writing a
+// note. The review's own deadline is moved past it. Calling again (by
+// any of its reviewers) waits for, or returns, the same answer.
+func (m *Manager) RequestHumanReview(ctx context.Context, c *Caller, rid, reviewID, question string, timeout time.Duration) (*HumanReview, error) {
+	question = strings.TrimSpace(question)
+	m.rv.mu.Lock()
+	m.rvInit()
+	r := m.rv.reviewers[rid]
+	if r == nil {
+		m.rv.mu.Unlock()
+		return nil, fmt.Errorf("unknown reviewer id %q; call start_review again", rid)
+	}
+	if r.ident != c.Identity() {
+		m.rv.mu.Unlock()
+		return nil, errNotYourReviewer(rid)
+	}
+	r.LastSeen = time.Now()
+	rv := m.rv.reviews[reviewID]
+	if rv == nil {
+		m.rv.mu.Unlock()
+		return nil, fmt.Errorf("review %q is not open (already decided, timed out or withdrawn)", reviewID)
+	}
+	if _, ok := rv.required[rid]; !ok {
+		m.rv.mu.Unlock()
+		return nil, fmt.Errorf("review %q is not yours", reviewID)
+	}
+	h := rv.Human
+	if h == nil {
+		if question == "" {
+			m.rv.mu.Unlock()
+			return nil, errors.New("'question' is required: tell the user what you cannot judge or what the risk is")
+		}
+		if timeout <= 0 {
+			timeout = time.Duration(m.conf().HumanReviewTimeoutSeconds) * time.Second
+		}
+		if timeout <= 0 {
+			timeout = 5 * time.Minute
+		}
+		if timeout > time.Hour {
+			timeout = time.Hour
+		}
+		hctx, cancel := context.WithCancel(context.Background())
+		h = &HumanReview{RequestedBy: r.Name, Question: question, Requested: time.Now(),
+			Deadline: time.Now().Add(timeout), done: make(chan struct{}),
+			wake: make(chan struct{}, 1), cancel: cancel}
+		rv.Human = h
+		// Leave the reviewers time to decide after the user answers.
+		if d := h.Deadline.Add(2 * time.Minute); d.After(rv.Deadline) {
+			rv.Deadline = d
+			rv.bumpLocked()
+		}
+		text := humanReviewText(rv, r.Name, question, timeout)
+		sid, host, agent := rv.Session, rv.Host, rv.Agent
+		m.rv.mu.Unlock()
+		m.cmdLog(CommandRecord{Type: "human", Event: "request", Session: sid, Host: host, Agent: agent,
+			ReviewID: reviewID, Reviewer: r.Name, ReviewerID: rid, Question: question})
+		m.logf("session %s: reviewer %s asks the user about review %s", sid, r.Name, reviewID)
+		go m.runHumanReview(rv, h, hctx, text, timeout)
+	} else {
+		m.rv.mu.Unlock()
+	}
+	select {
+	case <-h.done:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("stopped waiting (%v); the dialog stays open, call request_human_review again for the answer", ctx.Err())
+	}
+	m.rv.mu.Lock()
+	cp := *h
+	m.rv.mu.Unlock()
+	return &cp, nil
+}
+
+func humanReviewText(rv *Review, reviewer, question string, timeout time.Duration) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Reviewer \"%s\" asks you to review input from an agent.\n\n", reviewer)
+	target := rv.Session
+	if rv.SessionName != "" {
+		target += "  " + rv.SessionName
+	}
+	if rv.Host != "" {
+		target += "  " + rv.Host
+	}
+	fmt.Fprintf(&b, "Session:\t%s\nAgent:\t%s\nKind:\t%s\n\n", target, rv.Agent, rv.Kind)
+	b.WriteString("It wants to type:\n")
+	for _, c := range rv.Commands {
+		b.WriteString("    " + c + "\n")
+	}
+	fmt.Fprintf(&b, "\nThe reviewer says:\n%s\n\n", question)
+	fmt.Fprintf(&b, "Approve lets the reviewer pass it; Reject stops it. Your note goes to the reviewer, "+
+		"which decides whether the agent sees it. No answer within %s rejects it.", humanDuration(timeout))
+	return b.String()
+}
+
+func (m *Manager) runHumanReview(rv *Review, h *HumanReview, hctx context.Context, text string, timeout time.Duration) {
+	decision, note := "error", ""
+	s, err := m.Get(rv.Session)
+	if err == nil {
+		type answer struct {
+			raw json.RawMessage
+			err error
+		}
+		ch := make(chan answer, 1)
+		go func() {
+			raw, err := s.RequestCtx(hctx, "humanreview", text, fmt.Sprint(timeout.Milliseconds()))
+			ch <- answer{raw, err}
+		}()
+		parse := func(raw json.RawMessage) (string, string) {
+			var a struct {
+				Decision string `json:"decision"`
+				Note     string `json:"note"`
+			}
+			json.Unmarshal(raw, &a)
+			return a.Decision, a.Note
+		}
+		closeDialog := func() {
+			// The reply comes once the dialog is gone and carries an
+			// answer given at the last moment.
+			if raw, cerr := s.Request(10*time.Second, "cancelhuman"); cerr == nil {
+				if d, n := parse(raw); d == "approve" || d == "reject" {
+					decision, note = d, n
+				} else if n != "" {
+					note = n
+				}
+			}
+		}
+	loop:
+		for {
+			m.rv.mu.Lock()
+			left, writing := time.Until(h.Deadline), h.Writing
+			m.rv.mu.Unlock()
+			var tc <-chan time.Time
+			var t *time.Timer
+			if !writing {
+				t = time.NewTimer(left)
+				tc = t.C
+			}
+			select {
+			case a := <-ch:
+				if a.err != nil {
+					if hctx.Err() != nil {
+						decision = "cancelled"
+					} else {
+						err = a.err
+					}
+				} else {
+					decision, note = parse(a.raw)
+				}
+			case <-h.wake:
+				if t != nil {
+					t.Stop()
+				}
+				continue
+			case <-tc:
+				decision = "timeout"
+				closeDialog()
+				h.cancel()
+			case <-hctx.Done():
+				decision = "cancelled"
+				closeDialog()
+			}
+			if t != nil {
+				t.Stop()
+			}
+			break loop
+		}
+	}
+	if decision == "" {
+		decision = "error"
+	}
+	if decision == "error" && err != nil {
+		note = "could not show the dialog: " + err.Error()
+	}
+	now := time.Now()
+	m.rv.mu.Lock()
+	h.Decision, h.Note, h.Answered = decision, note, &now
+	close(h.done)
+	h.cancel()
+	if rv.Outcome == "" {
+		if d := now.Add(2 * time.Minute); d.After(rv.Deadline) {
+			rv.Deadline = d
+		}
+		rv.bumpLocked()
+	}
+	m.rv.mu.Unlock()
+	m.cmdLog(CommandRecord{Type: "human", Event: "answer", Session: rv.Session, Host: rv.Host, Agent: rv.Agent,
+		ReviewID: rv.ID, Reviewer: h.RequestedBy, Decision: decision, Note: note})
+	m.logf("session %s: the user answered %s to review %s", rv.Session, decision, rv.ID)
+}
+
+// humanWriting: the user started writing a note in the dialog of this
+// session, so neither the dialog nor the review times out any more.
+func (m *Manager) humanWriting(sid string) {
+	m.rv.mu.Lock()
+	defer m.rv.mu.Unlock()
+	for _, rv := range m.rv.reviews {
+		if rv.Session == sid && rv.Human != nil && rv.Human.Decision == "" && !rv.Human.Writing {
+			rv.Human.Writing = true
+			select {
+			case rv.Human.wake <- struct{}{}:
+			default:
+			}
+			rv.bumpLocked()
+		}
+	}
+}
+
+func (a *API) humanReview(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ReviewerID string `json:"reviewer_id"`
+		Question   string `json:"question"`
+		TimeoutMS  int    `json:"timeout_ms"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	h, err := a.m.RequestHumanReview(r.Context(), callerOf(r), body.ReviewerID, r.PathValue("vid"), body.Question,
+		time.Duration(body.TimeoutMS)*time.Millisecond)
+	if err != nil {
+		writeErr(w, statusFor(err), err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"human_review": h})
 }

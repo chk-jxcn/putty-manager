@@ -341,7 +341,8 @@ func init() {
 			Description: "Reviewer: wait for input to review (up to wait_ms, default 30000, max 120000) and return the open reviews that need your decision. " +
 				"Each has: id, session, agent (who sent it), kind (input | exec | upload | download | login_steps), commands (exactly what would be typed; for exec each entry is a command line), " +
 				"output (the session's output since you last saw it), screen (what the terminal shows now), recent_commands (latest agent commands in that session with their results). " +
-				"An empty list means nothing to do yet: call again. Decide each with submit_review.",
+				"human_review shows a pending or answered request_human_review. An empty list means nothing to do yet: call again. Decide each with submit_review; " +
+				"only when you cannot tell whether it is risky, or it is risky but reasonable, ask the user first with request_human_review.",
 			InputSchema: obj(map[string]any{
 				"reviewer_id": str("Your reviewer id from start_review"),
 				"wait_ms":     num("How long to wait for work (default 30000, max 120000)"),
@@ -369,6 +370,24 @@ func init() {
 			}, "reviewer_id", "review_id", "approve"),
 			handler: func(a *API, args map[string]any) (any, error) {
 				return a.m.SubmitReview(a.caller, argStr(args, "reviewer_id"), argStr(args, "review_id"), argBool(args, "approve"), argStr(args, "reason"))
+			},
+		},
+		{
+			Name: "request_human_review",
+			Description: "Reviewer: ask the USER to review an open review. Use it ONLY when you cannot tell whether the input is risky, or when it is risky but looks reasonable for the task; decide everything else yourself. " +
+				"PuTTY shows the user a dialog with the commands and your question; they approve or reject and may write a note (a reason, or a rule for reviews like this). " +
+				"This call blocks until they answer or timeout_ms passes (default: the human_review_timeout_seconds setting, 5 minutes; no answer = reject; the timer stops while the user writes a note). " +
+				"Returns {decision: approve|reject|timeout|cancelled|error, note}. Then call submit_review yourself: after a reject or timeout you can only reject. " +
+				"The note is for you: quote it in your reason only if the agent should see it, and remember rules the user gives you.",
+			InputSchema: obj(map[string]any{
+				"reviewer_id": str("Your reviewer id"),
+				"review_id":   str("The review to show the user"),
+				"question":    str("What you cannot judge, or the risk and why the command may still be reasonable (shown to the user)"),
+				"timeout_ms":  num("How long the user has to answer (default 300000, max 3600000)"),
+			}, "reviewer_id", "review_id", "question"),
+			handler: func(a *API, args map[string]any) (any, error) {
+				return a.m.RequestHumanReview(a.ctx, a.caller, argStr(args, "reviewer_id"), argStr(args, "review_id"),
+					argStr(args, "question"), time.Duration(argInt(args, "timeout_ms"))*time.Millisecond)
 			},
 		},
 		{
@@ -404,7 +423,7 @@ func init() {
 				if err := remarshal(args, &q); err != nil {
 					return nil, err
 				}
-				return a.m.CommandHistory(q)
+				return a.m.CommandHistory(a.caller, q)
 			},
 		},
 		{

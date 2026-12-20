@@ -49,6 +49,9 @@ type Config struct {
 	// after how long without polling a reviewer is dropped (seconds).
 	ReviewTimeoutSeconds int `json:"review_timeout_seconds"`
 	ReviewerIdleSeconds  int `json:"reviewer_idle_seconds"`
+	// How long the user has to answer a human review (seconds); no
+	// answer rejects. Stops once the user starts writing a note.
+	HumanReviewTimeoutSeconds int `json:"human_review_timeout_seconds"`
 
 	// File transfers (ZMODEM rz/sz).
 	ZmodemEnabled bool   `json:"zmodem_enabled"` // handle rz/sz typed in the terminal
@@ -68,31 +71,32 @@ type Config struct {
 
 func defaultConfig() *Config {
 	return &Config{
-		Listen:                "127.0.0.1:8765",
-		LinkPort:              8766,
-		HostKeyPolicy:         "accept-new",
-		KeepExitedSeconds:     3600,
-		ArchiveKeepDays:       180,
-		DefaultDesktop:        2,
-		RememberPasswords:     true,
-		OutputBufferMB:        8,
-		ExecPrompt:            `[$#>%][ \t]*$`,
-		ExecTimeoutMS:         60000,
-		ExecIdleMS:            10000,
-		ConsentTimeoutSeconds: 600,
-		ReviewTimeoutSeconds:  300,
-		ReviewerIdleSeconds:   180,
-		ZmodemEnabled:         true,
-		DownloadDir:           defaultDownloadDir(),
-		LogEnabled:            true,
-		LogDir:                defaultLogDir(),
-		LogRotateMB:           10,
-		LogRotateDaily:        true,
-		LogCompress:           true,
-		LogKeepFiles:          0,
-		LogSessionMaxMB:       500,
-		LogMaxAgeDays:         30,
-		LogMaxTotalMB:         2048,
+		Listen:                    "127.0.0.1:8765",
+		LinkPort:                  8766,
+		HostKeyPolicy:             "accept-new",
+		KeepExitedSeconds:         3600,
+		ArchiveKeepDays:           180,
+		DefaultDesktop:            2,
+		RememberPasswords:         true,
+		OutputBufferMB:            8,
+		ExecPrompt:                `[$#>%][ \t]*$`,
+		ExecTimeoutMS:             60000,
+		ExecIdleMS:                10000,
+		ConsentTimeoutSeconds:     600,
+		ReviewTimeoutSeconds:      300,
+		ReviewerIdleSeconds:       180,
+		HumanReviewTimeoutSeconds: 300,
+		ZmodemEnabled:             true,
+		DownloadDir:               defaultDownloadDir(),
+		LogEnabled:                true,
+		LogDir:                    defaultLogDir(),
+		LogRotateMB:               10,
+		LogRotateDaily:            true,
+		LogCompress:               true,
+		LogKeepFiles:              0,
+		LogSessionMaxMB:           500,
+		LogMaxAgeDays:             30,
+		LogMaxTotalMB:             2048,
 	}
 }
 
