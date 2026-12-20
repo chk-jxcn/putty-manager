@@ -2360,6 +2360,8 @@ void term_size(Terminal *term, int newrows, int newcols, int newsavelines)
     term_schedule_update(term);
     if (term->backend)
         backend_size(term->backend, term->cols, term->rows);
+    if (term_mgr_resize_hook)
+        term_mgr_resize_hook(term);
 }
 
 void term_resize_request_completed(Terminal *term)
@@ -7882,6 +7884,8 @@ static void term_added_data(Terminal *term, bool called_from_term_data)
 /* PuTTY Manager: sees all output first; returns true to keep it from the
  * terminal (used while a ZMODEM transfer runs). */
 bool (*term_mgr_output_hook)(Terminal *, const void *, size_t) = NULL;
+/* PuTTY Manager: told after every change of the terminal size. */
+void (*term_mgr_resize_hook)(Terminal *) = NULL;
 
 size_t term_data(Terminal *term, const void *data, size_t len)
 {

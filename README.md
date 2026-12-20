@@ -41,6 +41,7 @@ Each PuTTY window registers with `puttymgr.exe`. The manager offers a **web UI**
 - For windows **you** opened, PuTTY asks you in a dialog before an agent may read or control them. The dialog names the agent and says what it wants to do.
 - A switch per session in the web UI changes this at any time.
 - The web UI uses its own token, which agents never see.
+- Reviewer agents: other agents' commands in a session run only after every reviewer approves; a rejection returns the reasons. Every agent command and review decision goes to a searchable command log.
 
 **Everything else**
 - A tray icon, start with Windows, and a settings page.

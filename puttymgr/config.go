@@ -45,6 +45,11 @@ type Config struct {
 	// dialog of a window the user opened (seconds).
 	ConsentTimeoutSeconds int `json:"consent_timeout_seconds"`
 
+	// Command review (review.go): how long reviewers have to decide, and
+	// after how long without polling a reviewer is dropped (seconds).
+	ReviewTimeoutSeconds int `json:"review_timeout_seconds"`
+	ReviewerIdleSeconds  int `json:"reviewer_idle_seconds"`
+
 	// File transfers (ZMODEM rz/sz).
 	ZmodemEnabled bool   `json:"zmodem_enabled"` // handle rz/sz typed in the terminal
 	DownloadDir   string `json:"download_dir"`   // where received files go
@@ -75,6 +80,8 @@ func defaultConfig() *Config {
 		ExecTimeoutMS:         60000,
 		ExecIdleMS:            10000,
 		ConsentTimeoutSeconds: 600,
+		ReviewTimeoutSeconds:  300,
+		ReviewerIdleSeconds:   180,
 		ZmodemEnabled:         true,
 		DownloadDir:           defaultDownloadDir(),
 		LogEnabled:            true,

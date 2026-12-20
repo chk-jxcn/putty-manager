@@ -36,6 +36,20 @@ type Caller struct {
 	Name string // agent name as far as known
 	Via  string // web, MCP, HTTP API
 	Addr string // remote address
+
+	MCPSession string `json:"-"` // MCP: the client's Mcp-Session-Id
+}
+
+// Identity tells connections apart: the MCP session for MCP clients,
+// else the route and agent name (X-Agent-Name).
+func (c *Caller) Identity() string {
+	if c == nil {
+		return ""
+	}
+	if c.MCPSession != "" {
+		return "mcp:" + c.MCPSession
+	}
+	return c.Via + "|" + c.Name
 }
 
 func (c *Caller) IsUser() bool { return c != nil && c.Role == "user" }
@@ -86,6 +100,7 @@ func (a *API) callerFor(r *http.Request, role string) *Caller {
 	if strings.HasPrefix(r.URL.Path, "/mcp") {
 		c.Via = "MCP"
 		if sid := r.Header.Get("Mcp-Session-Id"); sid != "" {
+			c.MCPSession = sid
 			if v, ok := mcpClients.Load(sid); ok {
 				c.Name = v.(string)
 			}
@@ -123,6 +138,7 @@ type consentWait struct {
 	waiters   int                // requests waiting (guarded by s.mu)
 	cancel    context.CancelFunc // withdraws the question
 	cancelled bool               // withdrawn; new requests ask again
+	deadline  time.Time          // latest limit of the waiting requests (shown in PuTTY)
 }
 
 // maxConsentTimeout caps the limit an agent may ask for.
@@ -168,12 +184,20 @@ func (m *Manager) AuthorizeWithin(ctx context.Context, s *Session, c *Caller, ac
 	cw := s.consent
 	owner := cw == nil || cw.cancelled
 	var askCtx context.Context
+	var prev *consentWait // withdrawn question whose dialog may still be closing
 	if owner {
+		prev = cw
 		cw = &consentWait{done: make(chan struct{})}
 		askCtx, cw.cancel = context.WithCancel(context.Background())
 		s.consent = cw
 	}
 	cw.waiters++
+	// The dialog shows the latest deadline of the requests waiting for it.
+	myDeadline := time.Now().Add(timeout)
+	extend := !owner && myDeadline.After(cw.deadline)
+	if owner || extend {
+		cw.deadline = myDeadline
+	}
 	target := s.Host
 	if s.User != "" {
 		target = s.User + "@" + target
@@ -182,9 +206,12 @@ func (m *Manager) AuthorizeWithin(ctx context.Context, s *Session, c *Caller, ac
 		"Agent:\t%s\nVia:\t%s\nFrom:\t%s\nSession:\t%s  %s  %s\nRequest:\t%s\n\n"+
 		"Allow agents to read and control this session?\n\n"+
 		"Yes: allow (until you turn it off with the session's switch in PuTTY Manager)\n"+
-		"No: deny this agent\n\n(This question closes after %s, or earlier if the agent gives up.)",
-		c.Name, c.Via, c.Addr, id, s.Proto, target, action, humanDuration(timeout))
+		"No: deny this agent\n\n(This question closes when the time runs out, or earlier if the agent gives up.)",
+		c.Name, c.Via, c.Addr, id, s.Proto, target, action)
 	s.mu.Unlock()
+	if extend {
+		go s.Request(5*time.Second, "askdeadline", fmt.Sprint(time.Until(myDeadline).Milliseconds()))
+	}
 
 	// The request waits until the user answers, its time limit passes or
 	// the agent goes away; the dialog closes once no request waits for it.
@@ -194,16 +221,43 @@ func (m *Manager) AuthorizeWithin(ctx context.Context, s *Session, c *Caller, ac
 	if owner {
 		m.logf("session %s: asking the user to allow %s (%s)", id, c.Label(), action)
 		go func() {
-			raw, err := s.RequestCtx(askCtx, "askcontrol", text)
+			// PuTTY shows one question at a time: let a withdrawn one
+			// finish closing first (an agent often retries at once).
+			if prev != nil {
+				select {
+				case <-prev.done:
+				case <-askCtx.Done():
+				}
+			}
+			var raw json.RawMessage
+			var err error
+			sent := askCtx.Err() == nil
+			if sent {
+				s.mu.Lock()
+				left := time.Until(cw.deadline).Milliseconds()
+				s.mu.Unlock()
+				if left < 1 {
+					left = 1
+				}
+				raw, err = s.RequestCtx(askCtx, "askcontrol", text, fmt.Sprint(left))
+			}
 			var resp struct {
 				Decision string `json:"decision"`
 			}
 			decision := "error"
 			if askCtx.Err() != nil {
-				// Every waiting request has gone: close the dialog.
+				// Every waiting request has gone: close the dialog. PuTTY
+				// replies once it is closed, with the user's answer if
+				// they clicked at the same moment.
 				decision, err = "cancelled", nil
-				if _, cerr := s.Request(5*time.Second, "cancelask"); cerr != nil {
-					m.logf("session %s: closing the access dialog: %v", id, cerr)
+				if sent {
+					craw, cerr := s.Request(10*time.Second, "cancelask")
+					if cerr != nil {
+						m.logf("session %s: closing the access dialog: %v", id, cerr)
+					} else if json.Unmarshal(craw, &resp) == nil &&
+						(resp.Decision == "allow" || resp.Decision == "deny") {
+						decision = resp.Decision
+					}
 				}
 			} else if err == nil {
 				json.Unmarshal(raw, &resp)
@@ -273,6 +327,9 @@ func humanDuration(d time.Duration) string {
 			return "1 minute"
 		}
 		return fmt.Sprintf("%d minutes", int(d/time.Minute))
+	}
+	if d < 2*time.Second {
+		return "1 second"
 	}
 	return fmt.Sprintf("%d seconds", int(d/time.Second))
 }

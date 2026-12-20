@@ -1,8 +1,8 @@
 package main
 
 import (
-	"context"
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,12 +14,13 @@ import (
 	"time"
 )
 
-
 var errOffline = errors.New("session is offline (PuTTY window has exited or disconnected)")
 
 // Session is one PuTTY window known to the manager.
 type Session struct {
 	mgr *Manager
+
+	inputGate chan struct{} // one reviewed agent input at a time (review.go)
 
 	mu          sync.Mutex
 	ID          string
@@ -109,8 +110,9 @@ type SessionView struct {
 	PID         int         `json:"pid"`
 	HWND        uint64      `json:"hwnd"`
 	Launched    bool        `json:"launched_by_manager"`
-	AgentCtl    bool        `json:"agent_control"`  // agents may use this session without asking
+	AgentCtl    bool        `json:"agent_control"`         // agents may use this session without asking
 	Asking      bool        `json:"asking_user,omitempty"` // an access dialog is open in PuTTY
+	Reviewers   []string    `json:"reviewers,omitempty"`   // agents reviewing agent input here
 	CreatedAt   time.Time   `json:"created_at"`
 	ConnectedAt *time.Time  `json:"connected_at,omitempty"`
 	ExitedAt    *time.Time  `json:"exited_at,omitempty"`
@@ -141,6 +143,9 @@ func (s *Session) View() SessionView {
 	}
 	if s.State == "auth" {
 		v.Prompt = s.Prompt
+	}
+	if s.mgr != nil {
+		v.Reviewers = s.mgr.reviewerNames(s.ID)
 	}
 	return v
 }
@@ -362,22 +367,22 @@ func (s *Session) SendInput(items []InputItem) (int64, error) {
 
 // Screen is a terminal snapshot as produced by PuTTY.
 type Screen struct {
-	Cols            int              `json:"cols"`
-	Rows            int              `json:"rows"`
-	CX              int              `json:"cx"`
-	CY              int              `json:"cy"`
-	CursorVisible   bool             `json:"cursor_visible"`
-	AltScreen       bool             `json:"alt_screen"`
-	AppCursor       bool             `json:"app_cursor"`
-	ScrollbackTotal int              `json:"scrollback_total"`
-	Scrollback      int              `json:"scrollback"`
-	Lines           []string         `json:"lines"`
-	Runs            [][][]any        `json:"runs,omitempty"`
-	Palette         []string         `json:"palette,omitempty"`
-	Title           string           `json:"title"`
-	State           string           `json:"state"`
-	Offset          int64            `json:"output_offset"`
-	Extra           map[string]any   `json:"-"`
+	Cols            int            `json:"cols"`
+	Rows            int            `json:"rows"`
+	CX              int            `json:"cx"`
+	CY              int            `json:"cy"`
+	CursorVisible   bool           `json:"cursor_visible"`
+	AltScreen       bool           `json:"alt_screen"`
+	AppCursor       bool           `json:"app_cursor"`
+	ScrollbackTotal int            `json:"scrollback_total"`
+	Scrollback      int            `json:"scrollback"`
+	Lines           []string       `json:"lines"`
+	Runs            [][][]any      `json:"runs,omitempty"`
+	Palette         []string       `json:"palette,omitempty"`
+	Title           string         `json:"title"`
+	State           string         `json:"state"`
+	Offset          int64          `json:"output_offset"`
+	Extra           map[string]any `json:"-"`
 }
 
 func (s *Session) Snapshot(scrollback int, attrs bool) (*Screen, error) {
@@ -429,14 +434,14 @@ type WaitOptions struct {
 }
 
 type WaitResult struct {
-	Matched  bool     `json:"matched"`
-	Reason   string   `json:"reason"` // pattern | idle | timeout | closed
-	Match    string   `json:"match,omitempty"`
-	Groups   []string `json:"groups,omitempty"`
-	Output   string   `json:"output"`
-	Next     int64    `json:"next"`
-	Since    int64    `json:"since"`
-	ElapsedMS int64   `json:"elapsed_ms"`
+	Matched   bool     `json:"matched"`
+	Reason    string   `json:"reason"` // pattern | idle | timeout | closed
+	Match     string   `json:"match,omitempty"`
+	Groups    []string `json:"groups,omitempty"`
+	Output    string   `json:"output"`
+	Next      int64    `json:"next"`
+	Since     int64    `json:"since"`
+	ElapsedMS int64    `json:"elapsed_ms"`
 }
 
 func compilePattern(p string, literal bool) (*regexp.Regexp, error) {
@@ -546,6 +551,44 @@ type ExecOptions struct {
 	TimeoutMS int    `json:"timeout_ms"` // default 60000
 	IdleMS    int    `json:"idle_ms"`    // give up waiting for a prompt after this much silence (default 10000)
 	ExitCode  bool   `json:"exit_code"`  // append "; echo marker $?" (POSIX shells) to get the exit status
+
+	// Batch: several command lines, reviewed together, run in order.
+	Commands        []string `json:"commands,omitempty"`
+	ContinueOnError bool     `json:"continue_on_error,omitempty"` // default: stop at a non-zero exit code, timeout or closed session
+}
+
+type BatchResult struct {
+	Results   []*ExecResult `json:"results"`
+	Completed int           `json:"completed"`         // commands run
+	Stopped   string        `json:"stopped,omitempty"` // why the batch stopped early
+}
+
+// ExecBatch runs o.Commands one after another (see Exec).
+func (s *Session) ExecBatch(o ExecOptions) (*BatchResult, error) {
+	br := &BatchResult{Results: []*ExecResult{}}
+	for i, c := range o.Commands {
+		one := o
+		one.Command, one.Commands = c, nil
+		res, err := s.Exec(one)
+		if err != nil {
+			br.Stopped = fmt.Sprintf("command %d: %v", i+1, err)
+			return br, nil
+		}
+		br.Results = append(br.Results, res)
+		br.Completed++
+		if o.ContinueOnError || i == len(o.Commands)-1 {
+			continue
+		}
+		if res.ExitCode != nil && *res.ExitCode != 0 {
+			br.Stopped = fmt.Sprintf("command %d exited with %d", i+1, *res.ExitCode)
+			break
+		}
+		if res.Reason == "timeout" || res.Reason == "closed" {
+			br.Stopped = fmt.Sprintf("command %d: %s", i+1, res.Reason)
+			break
+		}
+	}
+	return br, nil
 }
 
 type ExecResult struct {

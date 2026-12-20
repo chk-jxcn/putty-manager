@@ -441,7 +441,7 @@ function renderList() {
       <label class="sw" title="${s.agent_control ? 'Agents may control this session' : 'Agents must ask (PuTTY shows a dialog)'}"><input type="checkbox" data-ac="${esc(s.id)}" ${s.agent_control ? 'checked' : ''} ${role === 'user' ? '' : 'disabled'}><span></span></label>
       <span class="dot ${stateDot(s)}"></span>
       <span class="t">${esc(s.name || target(s) || s.title)}</span>
-      <span>${s.asking_user ? '<span class="badge ask" title="PuTTY is asking the user to allow an agent">asking</span> ' : ''}${s.desktop ? `<span class="badge" title="Virtual desktop">desktop ${s.desktop}</span>` : ''} <span class="badge">${esc(s.id)}</span></span>
+      <span>${s.asking_user ? '<span class="badge ask" title="PuTTY is asking the user to allow an agent">asking</span> ' : ''}${(s.reviewers || []).length ? `<span class="badge" title="Agent input here waits for approval by: ${esc(s.reviewers.join(', '))}">reviewed</span> ` : ''}${s.desktop ? `<span class="badge" title="Virtual desktop">desktop ${s.desktop}</span>` : ''} <span class="badge">${esc(s.id)}</span></span>
       <span class="s">${esc(s.proto)} · ${esc(s.name ? target(s) : (stateText[s.state] || s.state))}${s.name ? ' · ' + esc(stateText[s.state] || s.state) : ''}</span>
     </div>`).join('');
 }

@@ -333,7 +333,13 @@ func (a *API) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	overwrite := body.Overwrite == nil || *body.Overwrite
-	res, err := a.m.Upload(s, body.LocalPaths, body.RemoteDir, overwrite, time.Duration(body.TimeoutMS)*time.Millisecond)
+	var res *TransferResult
+	_, err := a.m.Gate(r.Context(), s, callerOf(r), "upload", uploadText(body.LocalPaths, body.RemoteDir), false,
+		func() (any, error) {
+			var err error
+			res, err = a.m.Upload(s, body.LocalPaths, body.RemoteDir, overwrite, time.Duration(body.TimeoutMS)*time.Millisecond)
+			return res, err
+		})
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error(), "result": res})
 		return
@@ -400,7 +406,13 @@ func (a *API) download(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	res, err := a.m.Download(s, body.RemotePaths, body.LocalDir, time.Duration(body.TimeoutMS)*time.Millisecond)
+	var res *TransferResult
+	_, err := a.m.Gate(r.Context(), s, callerOf(r), "download", downloadText(body.RemotePaths), false,
+		func() (any, error) {
+			var err error
+			res, err = a.m.Download(s, body.RemotePaths, body.LocalDir, time.Duration(body.TimeoutMS)*time.Millisecond)
+			return res, err
+		})
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error(), "result": res})
 		return

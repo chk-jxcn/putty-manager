@@ -13,6 +13,7 @@ package main
 // supplied) username/password.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,6 +29,9 @@ type ReconnectRequest struct {
 	TimeoutMS int    `json:"timeout_ms"` // default 30000
 	Desktop   int    `json:"desktop"`    // relaunch only: 0 = where the window was
 	Activate  bool   `json:"activate"`   // relaunch only
+
+	Caller *Caller         `json:"-"` // who asks (review of custom login steps)
+	Ctx    context.Context `json:"-"`
 }
 
 type ReconnectResult struct {
@@ -117,7 +121,7 @@ func (m *Manager) Reconnect(s *Session, req ReconnectRequest) (*ReconnectResult,
 				l := *lr
 				l.Password = pw
 				if steps := loginSteps(l, effProto); len(steps) > 0 {
-					res.Login = runLoginSteps(s, steps, since)
+					res.Login = m.runLoginStepsGated(req.Ctx, s, req.Caller, steps, l.LoginSteps, since)
 				}
 			}
 		}
@@ -131,6 +135,7 @@ func (m *Manager) Reconnect(s *Session, req ReconnectRequest) (*ReconnectResult,
 		}
 		lr.Password = pw
 		lr.Name = name
+		lr.Caller, lr.Ctx = req.Caller, req.Ctx
 		lr.reuse = s
 		lr.AgentControl = &agentCtl
 		lr.Desktop = req.Desktop
@@ -234,6 +239,7 @@ func (a *API) reconnect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
+	req.Caller, req.Ctx = callerOf(r), r.Context()
 	res, err := a.m.Reconnect(s, req)
 	if err != nil {
 		code := 400

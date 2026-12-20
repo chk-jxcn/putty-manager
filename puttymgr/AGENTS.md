@@ -67,6 +67,57 @@ from `initialize` automatically; the CLI sends "puttymgr CLI") — the user sees
    is open in the window; the API cannot answer it — open with
    `hostkey: "accept-new"`, the default, to avoid it), `error`, `closed`,
    `exited` (window gone; output still readable/saveable).
+8. **Reviewed sessions.** A session whose `reviewers` list is not empty has
+   reviewer agents. Everything you type there (input, exec, file
+   transfers, custom login steps) is held until **every** reviewer
+   approves; your call blocks meanwhile (up to `review_timeout_seconds`,
+   default 5 minutes), then runs, and its result carries
+   `review: {id, outcome, reviewers, decisions}`. A rejection (or a
+   reviewer that does not answer in time) is HTTP 403 / MCP error with each
+   reviewer's reason, and nothing was typed: fix the command or ask the
+   user, don't resend it unchanged. Send one command at a time and wait for
+   its answer; to run several, send them together as an exec batch
+   (`commands: [...]`, one review). A bare Ctrl-C is never held back.
+
+## Reviewing other agents' input
+
+An agent can act as a reviewer:
+
+1. `start_review {sessions: ["*"] | ["s3", ...], name?}` → `{id, ...}` (your
+   `reviewer_id`). `*` covers all sessions, also ones opened later. Call it
+   again with `reviewer_id` to change the sessions.
+2. Loop: `next_review {reviewer_id, wait_ms?}` blocks up to `wait_ms`
+   (default 30000, max 120000) and returns `{reviews: [...]}`. Each review
+   has `id`, `session`, `agent` (who sent it), `kind` (input | exec | upload
+   | download | login_steps), `commands` (exactly what would be typed; an
+   exec batch lists every command line), `output` (session output since you
+   last saw it, with `output_from`/`output_next` offsets for `read_output`),
+   `screen` and `recent_commands` (the latest agent commands in that
+   session with their results).
+3. `submit_review {reviewer_id, review_id, approve, reason}`. A rejection
+   needs a reason; the sending agent gets it. The input runs only when every
+   reviewer approved.
+4. `stop_review {reviewer_id}` when done (reviews still waiting for you are
+   rejected).
+
+**A reviewer only watches and vetoes.** While a connection holds the
+reviewer role (MCP: the same MCP session; HTTP: the same `X-Agent-Name`) it
+is read-only: it can list and read sessions (screen, output, wait, save
+output, archive, command history, settings) and approve or reject, but it
+cannot type into, open, close, reconnect, resize, rename or reconfigure
+anything (HTTP 403 / MCP error). Only that connection can use its
+`reviewer_id`. Use a different connection to act, or `stop_review` first.
+
+Poll `next_review` at least every `reviewer_idle_seconds` (default 180) or
+you are dropped. Keep your own notes of what ran; `command_history` reads
+the command log (below) for anything older. The user's own typing (in
+PuTTY or the web UI) is never reviewed.
+
+**Command log.** Every command agents type into sessions (reviewed or not:
+who, what, when, review, status, result with exit code and output tail),
+every review and decision, and every reviewer start/stop is written to
+`<log_dir>\commands\commands-YYYY-MM-DD.jsonl`. Search it with
+`command_history` / `GET /api/commands`.
 
 ## Typical flows
 
@@ -166,7 +217,7 @@ All output is also logged continuously (setting `log_dir`, default `<install>\lo
 ### Settings
 - `GET /api/settings` → `{settings, defs, config_file, restart_required}` — `defs` describes every key (type, min/max, unit, default, help, restart).
 - `PATCH /api/settings` `{"log_dir": "D:\\logs", "log_rotate_mb": 20}` → validated, saved, applied immediately except `listen`/`link_port` (listed in `restart_required`; then `POST /api/restart`).
-- Keys: `putty_path, default_desktop, hostkey_policy, keep_exited_seconds, remember_passwords, autostart, log_enabled, log_dir, log_rotate_mb, log_rotate_daily, log_compress, log_keep_files, log_max_age_days, log_max_total_mb, output_buffer_mb, exec_prompt, exec_timeout_ms, exec_idle_ms, consent_timeout_seconds, listen, link_port`.
+- Keys: `putty_path, default_desktop, hostkey_policy, keep_exited_seconds, remember_passwords, autostart, log_enabled, log_dir, log_rotate_mb, log_rotate_daily, log_compress, log_keep_files, log_max_age_days, log_max_total_mb, output_buffer_mb, exec_prompt, exec_timeout_ms, exec_idle_ms, consent_timeout_seconds, review_timeout_seconds, reviewer_idle_seconds, listen, link_port`.
 - `POST /api/settings/regenerate-token` → `{token}` (old token stops working at once). `GET /api/logs/stats`.
 - CLI: `puttymgr settings`, `puttymgr settings key=value ...`.
 
@@ -184,6 +235,8 @@ All output is also logged continuously (setting `log_dir`, default `<install>\lo
   → `{matched, reason: pattern|idle|timeout|closed, match, groups, output, next}`
 - `POST /api/sessions/{id}/exec` `{command, prompt?, timeout_ms?, idle_ms?, exit_code?}` (defaults from settings `exec_prompt` = `[$#>%][ \\t]*$`, `exec_timeout_ms` = 60000, `exec_idle_ms` = 10000)
   → `{output, prompt, reason: prompt|marker|idle|timeout|closed, exit_code, since, next}`.
+  Batch: `{commands: [...], exit_code?, continue_on_error?}` → `{results: [...], completed, stopped?}`;
+  reviewed as one, run in order, stops at a non-zero exit code (with `exit_code`), timeout or closed session.
   `reason: idle` means no prompt came back but output went quiet (maybe the
   program is waiting for input — look at `screen`).
 
@@ -195,6 +248,14 @@ All output is also logged continuously (setting `log_dir`, default `<install>\lo
 - `GET /api/desktops` → `{desktops:[{index, id, name, current}]}`
 - `GET /api/saved-sessions` → PuTTY saved sessions
 
+### Review and command log
+- `POST /api/reviewers` `{sessions, name?, reviewer_id?}` → `{reviewer}` (start or change)
+- `GET /api/reviewers` → `{reviewers: [{id, name, agent, sessions, last_seen, pending_reviews}]}`
+- `DELETE /api/reviewers/{rid}` → stop reviewing
+- `GET /api/reviewers/{rid}/next?wait_ms=30000` → `{reviews: [...]}`
+- `POST /api/reviews/{review_id}` `{reviewer_id, approve, reason}`
+- `GET /api/commands?session=&agent=&host=&type=command|review|decision|reviewer&review_id=&text=&from=&to=&limit=50` → `{records}` (newest first)
+
 ### Streams (used by the web UI)
 - `GET /api/events` (SSE): `sessions`, `desktops`, `output`
 - `GET /api/sessions/{id}/stream` (SSE): `screen` snapshots with colours
@@ -204,4 +265,5 @@ All output is also logged continuously (setting `log_dir`, default `<install>\lo
 read_output, wait_for, request_access, window, save_output, upload_file, download_file, close_session, reconnect_session,
 disconnect_session, search_archive, read_archived_log, get_settings,
 update_settings, list_desktops,
-list_saved_sessions` — same semantics as above.
+list_saved_sessions, start_review, next_review, submit_review, stop_review,
+list_reviewers, command_history` — same semantics as above.

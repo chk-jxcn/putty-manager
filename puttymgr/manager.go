@@ -42,6 +42,8 @@ type Manager struct {
 	subs       map[chan Event]struct{}
 	listTimer  *time.Timer
 	outThrottle map[string]time.Time
+
+	rv reviewState // command review (review.go)
 }
 
 func NewManager(cfg *Config) *Manager {

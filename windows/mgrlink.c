@@ -26,6 +26,7 @@
 #include "mgrlink.h"
 
 #include <commdlg.h>
+#include <commctrl.h>
 
 #define MGR_RETRY_MS 3000
 
@@ -622,6 +623,14 @@ static void mgr_check_resize(void)
     }
 }
 
+/* Report size changes as they happen (resize by the manager, the user
+ * dragging the window, maximize, font change), not only with output. */
+static void mgr_resize_hook(Terminal *term)
+{
+    if (term == mgrhost_term())
+        mgr_check_resize();
+}
+
 static bool mgr_output_hook(Terminal *term, const void *data, size_t len)
 {
     if (mgr.displaying)
@@ -819,6 +828,7 @@ mgr_specials[] = {
 static struct {
     bool active;
     char *reply_id;
+    char *cancel_id;      /* pending "cancelask": answered once closed */
     wchar_t *text, *caption;
     int result;
     HANDLE thread, done;
@@ -838,6 +848,81 @@ static HWND mgr_ask_box;
 static volatile LONG mgr_ask_cancel;
 static bool mgr_ask_raised;
 
+/* The time limit is shown under the question: a progress bar going from
+ * full to empty, as wide as the text, with the time left below it. They
+ * sit in blank lines added at the end of the text, so the box's own
+ * layout (icon, buttons, size, DPI) stays as Windows made it. The
+ * deadline (GetTickCount64) and the span the full bar stands for come
+ * from askcontrol, and askdeadline moves them when another waiting
+ * request has a later limit. */
+#define MGR_ASK_RESERVED_LINES 3
+static volatile LONGLONG mgr_ask_deadline, mgr_ask_span;
+static HWND mgr_ask_bar, mgr_ask_left;
+static int mgr_ask_last_secs;
+
+static void mgr_ask_update_progress(void)
+{
+    if (!mgr_ask_bar)
+        return;
+    LONGLONG deadline = InterlockedCompareExchange64(&mgr_ask_deadline, 0, 0);
+    LONGLONG span = InterlockedCompareExchange64(&mgr_ask_span, 0, 0);
+    LONGLONG left = deadline - (LONGLONG)GetTickCount64();
+    if (left < 0)
+        left = 0;
+    int pos = span > 0 ? (int)(left * 1000 / span) : 0;
+    if (pos > 1000)
+        pos = 1000;
+    SendMessage(mgr_ask_bar, PBM_SETPOS, pos, 0);
+    int secs = (int)((left + 999) / 1000);
+    if (secs != mgr_ask_last_secs) {
+        wchar_t buf[64];
+        mgr_ask_last_secs = secs;
+        _snwprintf(buf, lenof(buf), L"Time left: %d:%02d", secs / 60, secs % 60);
+        buf[lenof(buf) - 1] = L'\0';
+        SetWindowTextW(mgr_ask_left, buf);
+    }
+}
+
+static void mgr_ask_add_progress(HWND box)
+{
+    HWND text = GetDlgItem(box, 0xFFFF);   /* the message box's text */
+    if (!text)
+        return;
+    RECT r;
+    GetWindowRect(text, &r);
+    MapWindowPoints(NULL, box, (POINT *)&r, 2);
+    HFONT font = (HFONT)SendMessage(text, WM_GETFONT, 0, 0);
+    HDC dc = GetDC(text);
+    HGDIOBJ oldfont = SelectObject(dc, font);
+    TEXTMETRIC tm;
+    GetTextMetrics(dc, &tm);
+    SelectObject(dc, oldfont);
+    ReleaseDC(text, dc);
+    int lh = tm.tmHeight + tm.tmExternalLeading;
+    int w = r.right - r.left;
+    int top = r.bottom - MGR_ASK_RESERVED_LINES * lh;
+    if (top <= r.top)
+        return;
+    /* Hand the blank lines over to the new controls. */
+    SetWindowPos(text, NULL, 0, 0, w, top - r.top,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    HINSTANCE inst = (HINSTANCE)GetWindowLongPtr(box, GWLP_HINSTANCE);
+    mgr_ask_bar = CreateWindowExW(0, PROGRESS_CLASSW, NULL,
+                                  WS_CHILD | WS_VISIBLE,
+                                  r.left, top + lh / 2, w, lh * 3 / 4,
+                                  box, NULL, inst, NULL);
+    mgr_ask_left = CreateWindowExW(0, L"STATIC", L"",
+                                   WS_CHILD | WS_VISIBLE | SS_LEFT,
+                                   r.left, top + lh * 3 / 2, w, lh,
+                                   box, NULL, inst, NULL);
+    if (!mgr_ask_bar || !mgr_ask_left)
+        return;
+    SendMessage(mgr_ask_bar, PBM_SETRANGE32, 0, 1000);
+    SendMessage(mgr_ask_left, WM_SETFONT, (WPARAM)font, FALSE);
+    mgr_ask_last_secs = -1;
+    mgr_ask_update_progress();
+}
+
 static LRESULT CALLBACK mgr_ask_cbt(int code, WPARAM wp, LPARAM lp)
 {
     if (code == HCBT_ACTIVATE && !mgr_ask_box)
@@ -856,10 +941,13 @@ static void CALLBACK mgr_ask_tick(HWND hwnd, UINT msg, UINT_PTR id,
     }
     if (!mgr_ask_raised) {
         mgr_ask_raised = true;
+        if (InterlockedCompareExchange64(&mgr_ask_span, 0, 0) > 0)
+            mgr_ask_add_progress(mgr_ask_box);
         SetWindowPos(mgr_ask_box, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         mgr_focus_window(mgr_ask_box);
     }
+    mgr_ask_update_progress();
 }
 
 static DWORD WINAPI mgr_ask_thread(LPVOID param)
@@ -867,6 +955,7 @@ static DWORD WINAPI mgr_ask_thread(LPVOID param)
     UINT flags = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 |
         MB_TOPMOST | MB_SETFOREGROUND;
     mgr_ask_box = NULL;
+    mgr_ask_bar = mgr_ask_left = NULL;
     mgr_ask_raised = false;
     mgr_ask_hook = SetWindowsHookEx(WH_CBT, mgr_ask_cbt, NULL,
                                     GetCurrentThreadId());
@@ -878,6 +967,7 @@ static DWORD WINAPI mgr_ask_thread(LPVOID param)
         UnhookWindowsHookEx(mgr_ask_hook);
     mgr_ask_hook = NULL;
     mgr_ask_box = NULL;
+    mgr_ask_bar = mgr_ask_left = NULL;     /* destroyed with the box */
     SetEvent(mgr_ask.done);
     return 0;
 }
@@ -890,21 +980,32 @@ static void mgr_ask_finished(void *ctx)
         mgr.agentctl = true;
     char *extra = dupprintf("\"decision\":\"%s\"", decision);
     mgr_reply_ok(mgr_ask.reply_id, extra);
+    if (mgr_ask.cancel_id)                /* the box is gone now */
+        mgr_reply_ok(mgr_ask.cancel_id, extra);
     sfree(extra);
     delete_handle_wait(mgr_ask.hw);
     WaitForSingleObject(mgr_ask.thread, INFINITE);
     CloseHandle(mgr_ask.thread);
     CloseHandle(mgr_ask.done);
     sfree(mgr_ask.reply_id);
+    sfree(mgr_ask.cancel_id);
     sfree(mgr_ask.text);
     sfree(mgr_ask.caption);
     memset(&mgr_ask, 0, sizeof(mgr_ask));
     InterlockedExchange(&mgr_ask_cancel, 0);
+    InterlockedExchange64(&mgr_ask_span, 0);
 }
 
-/* askcontrol <text>: replies {"decision": allow|deny|cancelled} once the
- * user has answered or the question was withdrawn. */
-static void mgr_ask_start(const char *id, const char *text)
+static void mgr_ask_set_deadline(DWORD ms)
+{
+    InterlockedExchange64(&mgr_ask_deadline, (LONGLONG)GetTickCount64() + ms);
+    InterlockedExchange64(&mgr_ask_span, ms);   /* the bar starts full */
+}
+
+/* askcontrol <text> [timeout_ms]: replies {"decision": allow|deny|
+ * cancelled} once the user has answered or the question was withdrawn.
+ * timeout_ms is when the manager will withdraw it (shown as a bar). */
+static void mgr_ask_start(const char *id, const char *text, DWORD timeout)
 {
     if (mgr.agentctl) {
         mgr_reply_ok(id, "\"decision\":\"allow\"");
@@ -917,19 +1018,49 @@ static void mgr_ask_start(const char *id, const char *text)
     InterlockedExchange(&mgr_ask_cancel, 0);
     mgr_ask.active = true;
     mgr_ask.reply_id = dupstr(id);
-    mgr_ask.text = dup_mb_to_wc(CP_UTF8, text);
+    if (timeout) {
+        /* Blank lines (holding a space, so they are measured) where the
+         * progress bar and the time left go. */
+        char *t = dupprintf("%s\n \n \n ", text);
+        mgr_ask.text = dup_mb_to_wc(CP_UTF8, t);
+        sfree(t);
+        mgr_ask_set_deadline(timeout);
+    } else {
+        mgr_ask.text = dup_mb_to_wc(CP_UTF8, text);
+        InterlockedExchange64(&mgr_ask_span, 0);
+    }
     mgr_ask.caption = dup_mb_to_wc(CP_UTF8, "PuTTY - agent access request");
     mgr_ask.done = CreateEvent(NULL, TRUE, FALSE, NULL);
     mgr_ask.hw = add_handle_wait(mgr_ask.done, mgr_ask_finished, NULL);
     mgr_ask.thread = CreateThread(NULL, 0, mgr_ask_thread, NULL, 0, NULL);
 }
 
-/* cancelask: withdraw the question shown by askcontrol, if any. */
+/* cancelask: withdraw the question shown by askcontrol, if any. The
+ * reply comes once the box is closed (so a new askcontrol can follow at
+ * once) and carries the decision, which is the user's answer if they
+ * clicked just before the box was withdrawn. */
 static void mgr_ask_cancel_cmd(const char *id)
 {
-    if (mgr_ask.active)
-        InterlockedExchange(&mgr_ask_cancel, 1);
-    mgr_reply_ok(id, mgr_ask.active ? "\"closing\":true" : "\"closing\":false");
+    if (!mgr_ask.active) {
+        mgr_reply_ok(id, "\"decision\":\"none\"");
+        return;
+    }
+    if (mgr_ask.cancel_id) {
+        mgr_reply_ok(mgr_ask.cancel_id, "\"decision\":\"cancelled\"");
+        sfree(mgr_ask.cancel_id);
+    }
+    mgr_ask.cancel_id = dupstr(id);
+    InterlockedExchange(&mgr_ask_cancel, 1);
+}
+
+/* askdeadline <timeout_ms>: the question now stays this long (another
+ * waiting request has a later limit). */
+static void mgr_ask_deadline_cmd(const char *id, DWORD timeout)
+{
+    if (mgr_ask.active && timeout &&
+        InterlockedCompareExchange64(&mgr_ask_span, 0, 0) > 0)
+        mgr_ask_set_deadline(timeout);
+    mgr_reply_ok(id, NULL);
 }
 
 /* ----------------------------------------------------------------------
@@ -1265,12 +1396,15 @@ static void mgr_handle_command(int argc, strbuf **argv)
                      "\"agentctl\":false");
     } else if (!strcmp(cmd, "askcontrol")) {
         if (argc < 3) {
-            mgr_reply_err(id, "usage: askcontrol text");
+            mgr_reply_err(id, "usage: askcontrol text [timeout_ms]");
             return;
         }
-        mgr_ask_start(id, argv[2]->s);
+        mgr_ask_start(id, argv[2]->s,
+                      argc > 3 ? strtoul(argv[3]->s, NULL, 10) : 0);
     } else if (!strcmp(cmd, "cancelask")) {
         mgr_ask_cancel_cmd(id);
+    } else if (!strcmp(cmd, "askdeadline")) {
+        mgr_ask_deadline_cmd(id, argc > 2 ? strtoul(argv[2]->s, NULL, 10) : 0);
     } else if (!strcmp(cmd, "disconnect")) {
         if (!be) {
             mgr_reply_err(id, "session is not connected");
@@ -1630,5 +1764,6 @@ void mgr_start(void)
     mgr.started = true;
     term_mgr_output_hook = mgr_output_hook;
     term_mgr_input_hook = mgr_input_hook;
+    term_mgr_resize_hook = mgr_resize_hook;
     mgr_try_connect();
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -41,6 +42,10 @@ type LaunchRequest struct {
 	LoginPrompt    string      `json:"login_prompt"`
 	PasswordPrompt string      `json:"password_prompt"`
 	LoginSteps     []LoginStep `json:"login_steps"`
+
+	// Who asks (for the review of custom login steps); set by the handlers.
+	Caller *Caller         `json:"-"`
+	Ctx    context.Context `json:"-"`
 
 	// Waiting
 	WaitConnected bool   `json:"wait_connected"` // wait until logged in / connected
@@ -236,7 +241,7 @@ func (m *Manager) Launch(req LaunchRequest) (*LaunchResult, error) {
 	// Login automation for terminal-typed logins.
 	steps := loginSteps(req, effProto)
 	if len(steps) > 0 {
-		res.Autologin = runLoginSteps(s, steps, 0)
+		res.Autologin = m.runLoginStepsGated(req.Ctx, s, req.Caller, steps, req.LoginSteps, 0)
 	}
 
 	if req.WaitConnected {
@@ -318,6 +323,30 @@ func loginSteps(req LaunchRequest, effProto string) []LoginStep {
 		}
 	}
 	return append(steps, req.LoginSteps...)
+}
+
+// runLoginStepsGated runs login steps; if there are custom steps (not
+// just the user name and password), the session's reviewers see them
+// first.
+func (m *Manager) runLoginStepsGated(ctx context.Context, s *Session, c *Caller, steps, custom []LoginStep, since int64) string {
+	if len(custom) == 0 || c == nil {
+		return runLoginSteps(s, steps, since)
+	}
+	res, err := m.Gate(ctx, s, c, "login_steps", loginStepsText(custom), false, func() (any, error) {
+		return runLoginSteps(s, steps, since), nil
+	})
+	if err != nil {
+		return "not run: " + err.Error()
+	}
+	if str, ok := res.(string); ok {
+		return str
+	}
+	if mm, ok := res.(map[string]any); ok {
+		if v, ok := mm["result"].(string); ok {
+			return v + " (reviewed)"
+		}
+	}
+	return "ok"
 }
 
 // runLoginSteps waits for each step's prompt (in output after since) and

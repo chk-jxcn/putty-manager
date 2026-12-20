@@ -168,6 +168,7 @@ func init() {
 				}
 				on := true // windows an agent opens are agent-controlled
 				req.AgentControl = &on
+				req.Caller, req.Ctx = a.caller, a.ctx
 				return a.m.Launch(req)
 			},
 		},
@@ -204,11 +205,7 @@ func init() {
 				if len(items) == 0 {
 					return nil, errors.New("give text, line, keys or paste")
 				}
-				since, err := s.SendInput(items)
-				if err != nil {
-					return nil, err
-				}
-				return map[string]any{"ok": true, "since": since}, nil
+				return a.m.InputGated(a.ctx, s, a.caller, items)
 			},
 		},
 		{
@@ -221,7 +218,9 @@ func init() {
 				"timeout_ms": num("Maximum wait (default 60000)"),
 				"idle_ms":    num("Return after this much output silence even without a prompt (default 10000)"),
 				"exit_code":  boolp("Append an echo of $? to get the exit status (POSIX shells only)"),
-			}, "session", "command"),
+				"commands":   strs("Several command lines instead of 'command': reviewed together (if the session has reviewers), then run in order. Stops at a non-zero exit code (with exit_code=true), timeout or closed session unless continue_on_error."),
+				"continue_on_error": boolp("Batch: run the remaining commands even if one fails"),
+			}, "session"),
 			handler: func(a *API, args map[string]any) (any, error) {
 				s, err := a.sess(args)
 				if err != nil {
@@ -229,7 +228,7 @@ func init() {
 				}
 				var o ExecOptions
 				remarshal(args, &o)
-				return s.Exec(o)
+				return a.m.ExecGated(a.ctx, s, a.caller, o)
 			},
 		},
 		{
@@ -323,6 +322,92 @@ func init() {
 			},
 		},
 		{
+			Name: "start_review",
+			Description: "Become a REVIEWER of other agents' input. From now on everything another agent types into the given sessions (send_input, exec_command, file transfers, custom login steps) waits for your approval; " +
+				"it is sent only when every reviewer approves. While you are a reviewer this connection is READ-ONLY: you can read sessions and approve or reject, but not type, open, close or change anything (stop_review ends the role). Then loop: next_review (blocks until there is something to review) -> look at the commands, the session output and recent_commands -> submit_review. " +
+				"Keep your own notes of what ran; command_history reads the log of all agent commands and review decisions. Poll next_review at least every few minutes or you are dropped. " +
+				"Call again with reviewer_id to change the sessions. A bare Ctrl-C and the user's own typing are never reviewed.",
+			InputSchema: obj(map[string]any{
+				"sessions":    strs("Session ids to review, or [\"*\"] for all sessions including ones opened later"),
+				"name":        str("Your reviewer name, shown to the agents and in the log (default: your client name)"),
+				"reviewer_id": str("Your reviewer id from an earlier start_review, to change the sessions"),
+			}, "sessions"),
+			handler: func(a *API, args map[string]any) (any, error) {
+				return a.m.StartReviewer(a.caller, argStr(args, "reviewer_id"), argStr(args, "name"), argStrs(args, "sessions"))
+			},
+		},
+		{
+			Name: "next_review",
+			Description: "Reviewer: wait for input to review (up to wait_ms, default 30000, max 120000) and return the open reviews that need your decision. " +
+				"Each has: id, session, agent (who sent it), kind (input | exec | upload | download | login_steps), commands (exactly what would be typed; for exec each entry is a command line), " +
+				"output (the session's output since you last saw it), screen (what the terminal shows now), recent_commands (latest agent commands in that session with their results). " +
+				"An empty list means nothing to do yet: call again. Decide each with submit_review.",
+			InputSchema: obj(map[string]any{
+				"reviewer_id": str("Your reviewer id from start_review"),
+				"wait_ms":     num("How long to wait for work (default 30000, max 120000)"),
+			}, "reviewer_id"),
+			handler: func(a *API, args map[string]any) (any, error) {
+				wait := 30000
+				if _, ok := args["wait_ms"]; ok {
+					wait = argInt(args, "wait_ms")
+				}
+				tasks, err := a.m.NextReviews(a.ctx, a.caller, argStr(args, "reviewer_id"), time.Duration(wait)*time.Millisecond)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"reviews": tasks}, nil
+			},
+		},
+		{
+			Name:        "submit_review",
+			Description: "Reviewer: approve or reject a review from next_review. Rejecting needs a reason; it is returned to the agent that sent the input (one rejection stops it). The input is sent only when every reviewer approved.",
+			InputSchema: obj(map[string]any{
+				"reviewer_id": str("Your reviewer id"),
+				"review_id":   str("The review's id"),
+				"approve":     boolp("true to let it through, false to reject"),
+				"reason":      str("Why (required when rejecting; also logged when approving)"),
+			}, "reviewer_id", "review_id", "approve"),
+			handler: func(a *API, args map[string]any) (any, error) {
+				return a.m.SubmitReview(a.caller, argStr(args, "reviewer_id"), argStr(args, "review_id"), argBool(args, "approve"), argStr(args, "reason"))
+			},
+		},
+		{
+			Name:        "stop_review",
+			Description: "Reviewer: stop reviewing. Reviews still waiting for your decision are rejected.",
+			InputSchema: obj(map[string]any{"reviewer_id": str("Your reviewer id")}, "reviewer_id"),
+			handler: func(a *API, args map[string]any) (any, error) {
+				if err := a.m.StopReviewer(a.caller, argStr(args, "reviewer_id")); err != nil {
+					return nil, err
+				}
+				return map[string]any{"ok": true}, nil
+			},
+		},
+		{
+			Name:        "list_reviewers",
+			Description: "List the active reviewers: name, sessions they review, and reviews waiting for them.",
+			InputSchema: obj(map[string]any{}),
+			handler: func(a *API, args map[string]any) (any, error) {
+				return a.m.ListReviewers(), nil
+			},
+		},
+		{
+			Name: "command_history",
+			Description: "Search the command log, newest first: every command agents typed into sessions (who, what, when, review, result with exit code and output tail) plus review decisions and reviewer start/stop. " +
+				"Filters combine: session, agent (agent or reviewer name, substring), host, type (command | review | decision | reviewer), review_id, text (in the commands), from/to (YYYY-MM-DD [HH:MM]).",
+			InputSchema: obj(map[string]any{
+				"session": str("Session id"), "agent": str("Agent or reviewer name (substring)"), "host": str("Host (substring)"),
+				"type": str("command | review | decision | reviewer"), "review_id": str("Review id"), "text": str("Text in the commands"),
+				"from": str("From (YYYY-MM-DD or YYYY-MM-DD HH:MM)"), "to": str("To"), "limit": num("Max records (default 50, max 1000)"),
+			}),
+			handler: func(a *API, args map[string]any) (any, error) {
+				var q HistoryQuery
+				if err := remarshal(args, &q); err != nil {
+					return nil, err
+				}
+				return a.m.CommandHistory(q)
+			},
+		},
+		{
 			Name:        "window",
 			Description: "Control the PuTTY window: info, show, focus (brings it to front, switching desktop if needed), minimize, maximize, hide, desktop (move it to virtual desktop N).",
 			InputSchema: obj(map[string]any{
@@ -412,6 +497,7 @@ func init() {
 				if err := remarshal(args, &req); err != nil {
 					return nil, err
 				}
+				req.Caller, req.Ctx = a.caller, a.ctx
 				return a.m.Reconnect(s, req)
 			},
 		},
@@ -436,8 +522,11 @@ func init() {
 				if v, ok := args["overwrite"].(bool); ok {
 					overwrite = v
 				}
-				return a.m.Upload(s, argStrs(args, "local_paths"), argStr(args, "remote_dir"), overwrite,
-					time.Duration(argInt(args, "timeout_ms"))*time.Millisecond)
+				return a.m.Gate(a.ctx, s, a.caller, "upload", uploadText(argStrs(args, "local_paths"), argStr(args, "remote_dir")), false,
+					func() (any, error) {
+						return a.m.Upload(s, argStrs(args, "local_paths"), argStr(args, "remote_dir"), overwrite,
+							time.Duration(argInt(args, "timeout_ms"))*time.Millisecond)
+					})
 			},
 		},
 		{
@@ -456,8 +545,11 @@ func init() {
 				if err != nil {
 					return nil, err
 				}
-				return a.m.Download(s, argStrs(args, "remote_paths"), argStr(args, "local_dir"),
-					time.Duration(argInt(args, "timeout_ms"))*time.Millisecond)
+				return a.m.Gate(a.ctx, s, a.caller, "download", downloadText(argStrs(args, "remote_paths")), false,
+					func() (any, error) {
+						return a.m.Download(s, argStrs(args, "remote_paths"), argStr(args, "local_dir"),
+							time.Duration(argInt(args, "timeout_ms"))*time.Millisecond)
+					})
 			},
 		},
 		{
@@ -678,8 +770,11 @@ func (a *API) mcpOne(q rpcReq) (rpcResp, bool) {
 			"protocolVersion": pv,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "puttymgr", "version": version},
-			"instructions": "Drive PuTTY terminal windows on the user's Windows desktop. Windows you open are yours to control; for windows the user opened (agent_control=false) your first request makes PuTTY ask the user, which can take up to 60 s and may be denied (error says so). Typical flow: list_sessions or open_session " +
-				"(new windows go to virtual desktop 2 by default, without switching the user's view), then exec_command for shell commands, or send_input + wait_for / read_screen for interactive programs.",
+			"instructions": "Drive PuTTY terminal windows on the user's Windows desktop. Windows you open are yours to control; for windows the user opened (agent_control=false) your first request makes PuTTY ask the user, which can take several minutes and may be denied (error says so). Typical flow: list_sessions or open_session " +
+				"(new windows go to virtual desktop 2 by default, without switching the user's view), then exec_command for shell commands, or send_input + wait_for / read_screen for interactive programs. " +
+				"REVIEW: a session whose 'reviewers' list is not empty has reviewer agents. Your input there is held until every reviewer approves: the call blocks meanwhile (minutes, possibly), then runs and its result carries 'review'. " +
+				"A rejection is an error with each reviewer's reason; nothing was typed, so fix the command or ask the user, don't resend it unchanged. Send one command at a time and wait for the answer; to run several, pass them all in exec_command 'commands' (one review). " +
+				"To act as a reviewer yourself: start_review, then loop next_review / submit_review.",
 		}
 	case "ping":
 		resp.Result = map[string]any{}
@@ -709,7 +804,13 @@ func (a *API) mcpOne(q rpcReq) (rpcResp, bool) {
 		}
 		ta := *a
 		ta.tool = p.Name
-		out, err := tool.handler(&ta, p.Arguments)
+		var out any
+		var err error
+		if !reviewerMayUseTool(p.Name, p.Arguments) && a.m.IsReviewer(a.caller) {
+			err = errReviewerReadOnly()
+		} else {
+			out, err = tool.handler(&ta, p.Arguments)
+		}
 		if err != nil {
 			resp.Result = map[string]any{
 				"content": []map[string]any{{"type": "text", "text": "Error: " + err.Error()}},

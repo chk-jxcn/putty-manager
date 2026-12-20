@@ -50,7 +50,12 @@ func (a *API) Routes() http.Handler {
 				writeErr(w, 401, errors.New("missing or invalid token (use 'Authorization: Bearer <token>')"))
 				return
 			}
-			h(w, withCaller(r, a.callerFor(r, role)))
+			c := a.callerFor(r, role)
+			if !reviewerMayUseHTTP(r) && a.m.IsReviewer(c) {
+				writeErr(w, 403, errReviewerReadOnly())
+				return
+			}
+			h(w, withCaller(r, c))
 		}
 	}
 	mux.HandleFunc("GET /api/sessions", auth(a.listSessions))
@@ -67,6 +72,12 @@ func (a *API) Routes() http.Handler {
 	mux.HandleFunc("POST /api/sessions/{id}/exec", auth(a.exec))
 	mux.HandleFunc("POST /api/sessions/{id}/window", auth(a.window))
 	mux.HandleFunc("POST /api/sessions/{id}/request_access", auth(a.requestAccess))
+	mux.HandleFunc("POST /api/reviewers", auth(a.startReviewer))
+	mux.HandleFunc("GET /api/reviewers", auth(a.listReviewers))
+	mux.HandleFunc("DELETE /api/reviewers/{rid}", auth(a.stopReviewer))
+	mux.HandleFunc("GET /api/reviewers/{rid}/next", auth(a.nextReview))
+	mux.HandleFunc("POST /api/reviews/{vid}", auth(a.submitReview))
+	mux.HandleFunc("GET /api/commands", auth(a.commandHistory))
 	mux.HandleFunc("POST /api/sessions/{id}/resize", auth(a.resize))
 	mux.HandleFunc("GET /api/sessions/{id}/stream", auth(a.stream))
 	mux.HandleFunc("GET /api/desktops", auth(func(w http.ResponseWriter, r *http.Request) {
@@ -190,6 +201,10 @@ func statusFor(err error) int {
 	if errors.As(err, &ae) {
 		return 403
 	}
+	var re *ReviewError
+	if errors.As(err, &re) {
+		return 403
+	}
 	if errors.Is(err, errOffline) {
 		return 409
 	}
@@ -301,6 +316,7 @@ func (a *API) launch(w http.ResponseWriter, r *http.Request) {
 		on := true
 		req.AgentControl = &on
 	}
+	req.Caller, req.Ctx = callerOf(r), r.Context()
 	res, err := a.m.Launch(req)
 	if err != nil {
 		writeErr(w, 400, err)
@@ -334,12 +350,12 @@ func (a *API) input(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("nothing to send: use text, line, keys, key, paste, raw or seq"))
 		return
 	}
-	since, err := s.SendInput(items)
+	res, err := a.m.InputGated(r.Context(), s, callerOf(r), items)
 	if err != nil {
 		writeErr(w, statusFor(err), err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "since": since})
+	writeJSON(w, 200, res)
 }
 
 func (a *API) screen(w http.ResponseWriter, r *http.Request) {
@@ -544,7 +560,7 @@ func (a *API) exec(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	res, err := s.Exec(o)
+	res, err := a.m.ExecGated(r.Context(), s, callerOf(r), o)
 	if err != nil {
 		writeErr(w, statusFor(err), err)
 		return

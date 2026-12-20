@@ -2069,6 +2069,7 @@ int format_numeric_keypad_key(char *buf, Terminal *term, char key,
 /* PuTTY Manager support (terminal.c) */
 extern bool (*term_mgr_output_hook)(Terminal *, const void *, size_t);
 extern bool (*term_mgr_input_hook)(Terminal *, const void *, int);
+extern void (*term_mgr_resize_hook)(Terminal *);
 void term_mgr_snapshot(Terminal *term, strbuf *sb, int scrollback,
                        bool with_attrs);
 int term_mgr_format_key(Terminal *term, const char *name, bool bksp_is_del,
