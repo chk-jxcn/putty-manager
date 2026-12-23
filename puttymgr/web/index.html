@@ -369,11 +369,18 @@ $('themeBtn').onclick = () => {
   store.set('pmgr_theme', next);
 };
 
-async function api(method, path, body) {
-  const res = await fetch(path, {
-    method, headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+async function api(method, path, body, timeoutMs) {
+  let res;
+  try {
+    res = await fetch(path, {
+      method, headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
+    });
+  } catch (e) {
+    if (e.name === 'TimeoutError') throw new Error(`no answer from the manager within ${timeoutMs / 1000} s`);
+    throw e;
+  }
   if (res.status === 401) { askToken(); throw new Error('invalid token'); }
   const txt = await res.text();
   let data; try { data = JSON.parse(txt); } catch { data = txt; }
@@ -398,7 +405,7 @@ $('tokForm').addEventListener('submit', () => {
 let sessions = [];
 let desktops = [];
 let selId = (location.hash.length > 1 ? decodeURIComponent(location.hash.slice(1)) : '') || store.get('pmgr_sel') || '';
-let es = null;
+
 
 function stateDot(s) {
   if (!s.online) return '';
@@ -494,12 +501,30 @@ function setConn(ok, text) {
   $('connDot').className = 'dot ' + (ok ? 'ok' : 'bad');
   $('connText').textContent = text;
 }
+// One WebSocket carries everything the manager pushes: browsers allow only
+// six HTTP connections per site (all tabs together), and a WebSocket is not
+// one of them, so requests never have to queue behind open tabs.
+const wsOn = {};
+let ws = null, wsTimer = null, watchId = '';
+function watch(id) {
+  watchId = id;
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ watch: id }));
+}
 function connectEvents() {
-  if (es) es.close();
+  clearTimeout(wsTimer);
+  if (ws) { const old = ws; ws = null; old.close(); }
   if (!token) { askToken(); return; }
-  es = new EventSource('/api/events?token=' + encodeURIComponent(token));
-  es.addEventListener('sessions', e => {
-    sessions = JSON.parse(e.data) || [];
+  const sock = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws?token=${encodeURIComponent(token)}`);
+  sock.onopen = () => { if (watchId) sock.send(JSON.stringify({ watch: watchId })); };
+  sock.onmessage = e => { const m = JSON.parse(e.data); if (wsOn[m.e]) wsOn[m.e](m.d); };
+  sock.onclose = async () => {
+    if (ws !== sock) return;
+    setConn(false, 'Lost connection to the manager, retrying...');
+    try { await api('GET', '/api/sessions'); } catch (err) { if (/token/.test(err.message)) return; }
+    if (ws === sock) wsTimer = setTimeout(connectEvents, 2000);
+  };
+  wsOn.sessions = d => {
+    sessions = d || [];
     setConn(true, `${sessions.filter(s => s.online).length} online`);
     renderList();
     // Keep the selection while the session is missing: after a manager
@@ -510,22 +535,17 @@ function connectEvents() {
       const first = sessions.find(s => s.online);
       if (first) select(first.id);
     }
-  });
-  es.addEventListener('transfer', e => {
-    const t = JSON.parse(e.data);
+  };
+  wsOn.transfer = t => {
     if (t.session !== selId) return;
     if (t.finished) setStatus(t.message || '', !!t.error);
     else setStatus(`${t.kind === 'upload' ? 'Sending' : 'Receiving'} ${t.file}: ${kb(t.done)}${t.total > 0 ? ' / ' + kb(t.total) + ` (${Math.floor(t.done * 100 / t.total)}%)` : ''}`);
-  });
-  es.addEventListener('desktops', e => { desktops = JSON.parse(e.data) || []; renderDesktops(); });
-  es.addEventListener('output', e => {
-    const d = JSON.parse(e.data);
-    if (d.id === selId && currentTab === 'log') refreshLog();
-  });
-  es.onerror = async () => {
-    setConn(false, 'Lost connection to the manager, retrying...');
-    try { await api('GET', '/api/sessions'); } catch (err) { if (/token/.test(err.message)) es.close(); }
   };
+  wsOn.desktops = d => { desktops = d || []; renderDesktops(); };
+  wsOn.output = d => { if (d.id === selId && currentTab === 'log') refreshLog(); };
+  wsOn.screen = d => { if (d.id === selId && watchId === d.id) renderScreen(d.v); };
+  wsOn.offline = d => { if (d.id === selId) renderOffline(); };
+  wsOn.error = d => { if (d.id === selId) setStatus(d.error || (d.v && d.v.error), true); };
 }
 
 // ---------------- selection ----------------
@@ -659,10 +679,8 @@ function startStream(id) {
     termMsg('This page is signed in with the agent API token, so viewing this session would ask you for permission in PuTTY.<br>Open the web UI from the PuTTY Manager tray icon to sign in as yourself.');
     return;
   }
-  stream = new EventSource(`/api/sessions/${encodeURIComponent(id)}/stream?token=${encodeURIComponent(token)}`);
-  stream.addEventListener('screen', e => { if (selId === id) renderScreen(JSON.parse(e.data)); });
-  stream.addEventListener('offline', () => { if (selId === id) renderOffline(); });
-  stream.addEventListener('error', e => { if (e.data) setStatus(JSON.parse(e.data).error, true); });
+  stream = { close() { watch(''); } };
+  watch(id);
 }
 
 // ---------------- input ----------------
@@ -682,7 +700,7 @@ async function flush() {
   if (flushing || !queue.length) return;
   flushing = true;
   const seq = queue; queue = [];
-  try { await api('POST', `/api/sessions/${encodeURIComponent(selId)}/input`, { seq }); setStatus(''); }
+  try { await api('POST', `/api/sessions/${encodeURIComponent(selId)}/input`, { seq }, 20000); setStatus(''); }
   catch (e) { setStatus('Send failed: ' + e.message, true); }
   flushing = false;
   if (queue.length) flush();

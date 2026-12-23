@@ -88,6 +88,7 @@ func (a *API) Routes() http.Handler {
 		writeJSON(w, 200, map[string]any{"saved_sessions": ListSavedSessions()})
 	}))
 	mux.HandleFunc("GET /api/events", auth(a.events))
+	mux.HandleFunc("GET /api/ws", auth(a.ws))
 	mux.HandleFunc("POST /mcp", auth(a.mcp))
 	mux.HandleFunc("POST /api/sessions/{id}/reconnect", auth(a.reconnect))
 	mux.HandleFunc("POST /api/sessions/{id}/disconnect", auth(a.disconnect))
@@ -643,9 +644,92 @@ func sseHeaders(w http.ResponseWriter) (http.Flusher, bool) {
 	return f, true
 }
 
-func sseSend(w io.Writer, event string, v any) {
-	data, _ := json.Marshal(v)
-	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
+// A pusher delivers one named event to a web client (SSE or WebSocket).
+type pusher func(event string, v any) error
+
+// pushEvents sends the session list, desktops and manager events until ctx
+// ends or the client stops taking them.
+func (a *API) pushEvents(ctx context.Context, push pusher, ping func() error) {
+	ch := a.m.Subscribe()
+	defer a.m.Unsubscribe(ch)
+	if push("sessions", a.m.List()) != nil || push("desktops", ListDesktops()) != nil {
+		return
+	}
+	pingT := time.NewTicker(15 * time.Second)
+	defer pingT.Stop()
+	desk := time.NewTicker(3 * time.Second)
+	defer desk.Stop()
+	lastDesk := ""
+	for {
+		var err error
+		select {
+		case <-ctx.Done():
+			return
+		case ev := <-ch:
+			err = push(ev.Type, ev.Data)
+		case <-desk.C:
+			d := ListDesktops()
+			b, _ := json.Marshal(d)
+			if string(b) != lastDesk {
+				lastDesk = string(b)
+				err = push("desktops", d)
+			}
+		case <-pingT.C:
+			err = ping()
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// pushScreen sends colour screen snapshots of one session whenever it
+// changes, until ctx ends or the client stops taking them.
+func (a *API) pushScreen(ctx context.Context, s *Session, push pusher) {
+	minGap := 80 * time.Millisecond
+	var lastJSON string
+	lastPush := time.Time{}
+	for {
+		ch := s.waitCh()
+		var err error
+		if !s.View().Online {
+			err = push("offline", s.View())
+		} else if scr, serr := s.Snapshot(0, true); serr == nil {
+			b, _ := json.Marshal(scr)
+			if string(b) != lastJSON {
+				lastJSON = string(b)
+				err = push("screen", json.RawMessage(b))
+				lastPush = time.Now()
+			}
+		} else {
+			err = push("error", map[string]string{"error": serr.Error()})
+		}
+		if err != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ch:
+		case <-time.After(2 * time.Second):
+		}
+		if gap := time.Since(lastPush); gap < minGap {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(minGap - gap):
+			}
+		}
+	}
+}
+
+func ssePusher(w http.ResponseWriter, f http.Flusher) pusher {
+	return func(event string, v any) error {
+		data, _ := json.Marshal(v)
+		_, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
+		f.Flush()
+		return err
+	}
 }
 
 func (a *API) events(w http.ResponseWriter, r *http.Request) {
@@ -654,36 +738,11 @@ func (a *API) events(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, errors.New("streaming unsupported"))
 		return
 	}
-	ch := a.m.Subscribe()
-	defer a.m.Unsubscribe(ch)
-	sseSend(w, "sessions", a.m.List())
-	sseSend(w, "desktops", ListDesktops())
-	f.Flush()
-	ping := time.NewTicker(15 * time.Second)
-	defer ping.Stop()
-	desk := time.NewTicker(3 * time.Second)
-	defer desk.Stop()
-	lastDesk := ""
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case ev := <-ch:
-			sseSend(w, ev.Type, ev.Data)
-			f.Flush()
-		case <-desk.C:
-			d := ListDesktops()
-			b, _ := json.Marshal(d)
-			if string(b) != lastDesk {
-				lastDesk = string(b)
-				sseSend(w, "desktops", d)
-				f.Flush()
-			}
-		case <-ping.C:
-			io.WriteString(w, ": ping\n\n")
-			f.Flush()
-		}
-	}
+	a.pushEvents(r.Context(), ssePusher(w, f), func() error {
+		_, err := io.WriteString(w, ": ping\n\n")
+		f.Flush()
+		return err
+	})
 }
 
 // stream pushes colour screen snapshots of one session whenever it changes.
@@ -696,38 +755,6 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	minGap := 80 * time.Millisecond
-	var lastJSON string
-	lastPush := time.Time{}
-	for {
-		ch := s.waitCh()
-		if !s.View().Online {
-			sseSend(w, "offline", s.View())
-			f.Flush()
-		} else if scr, err := s.Snapshot(0, true); err == nil {
-			b, _ := json.Marshal(scr)
-			if string(b) != lastJSON {
-				lastJSON = string(b)
-				fmt.Fprintf(w, "event: screen\ndata: %s\n\n", b)
-				f.Flush()
-				lastPush = time.Now()
-			}
-		} else {
-			sseSend(w, "error", map[string]string{"error": err.Error()})
-			f.Flush()
-		}
-		select {
-		case <-r.Context().Done():
-			return
-		case <-ch:
-		case <-time.After(2 * time.Second):
-		}
-		if gap := time.Since(lastPush); gap < minGap {
-			select {
-			case <-r.Context().Done():
-				return
-			case <-time.After(minGap - gap):
-			}
-		}
-	}
+	a.pushScreen(r.Context(), s, ssePusher(w, f))
 }
+

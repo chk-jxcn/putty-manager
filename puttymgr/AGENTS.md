@@ -273,6 +273,7 @@ All output is also logged continuously (setting `log_dir`, default `<install>\lo
 ### Streams (used by the web UI)
 - `GET /api/events` (SSE): `sessions`, `desktops`, `output`
 - `GET /api/sessions/{id}/stream` (SSE): `screen` snapshots with colours
+- `GET /api/ws` (WebSocket, used by the web UI): the same events over one connection as `{"e": event, "d": data}`; send `{"watch": "<session id>"}` to get that session's `screen` events
 
 ## MCP tools
 `list_sessions, open_session, send_input, exec_command, read_screen,
