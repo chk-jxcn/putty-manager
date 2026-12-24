@@ -17,6 +17,7 @@
 #define IDD_HK_MOREINFO  116
 #define IDD_CA_CONFIG    117
 #define IDD_MGR_HUMANREVIEW 118
+#define IDD_MGR_ASK      119
 
 #define IDN_LIST        1001
 #define IDN_COPY        1002
@@ -54,6 +55,12 @@
 #define IDC_MR_LEFT      1105
 #define IDC_MR_APPROVE   1106
 #define IDC_MR_REJECT    1107
+
+#define IDC_MA_TEXT      1111
+#define IDC_MA_BAR       1112
+#define IDC_MA_LEFT      1113
+#define IDC_MA_ALLOW     1114
+#define IDC_MA_DENY      1115
 
 #define ID_CUSTOM_CHMFILE 2000
 #define TYPE_CUSTOM_CHMFILE 2000

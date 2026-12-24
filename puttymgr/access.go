@@ -205,8 +205,8 @@ func (m *Manager) AuthorizeWithin(ctx context.Context, s *Session, c *Caller, ac
 	text := fmt.Sprintf("An agent wants to access this PuTTY session.\n\n"+
 		"Agent:\t%s\nVia:\t%s\nFrom:\t%s\nSession:\t%s  %s  %s\nRequest:\t%s\n\n"+
 		"Allow agents to read and control this session?\n\n"+
-		"Yes: allow (until you turn it off with the session's switch in PuTTY Manager)\n"+
-		"No: deny this agent\n\n(This question closes when the time runs out, or earlier if the agent gives up.)",
+		"Allow: allow (until you turn it off with the session's switch in PuTTY Manager)\n"+
+		"Deny: deny this agent\n\n(This question closes when the time runs out, or earlier if the agent gives up.)",
 		c.Name, c.Via, c.Addr, id, s.Proto, target, action)
 	s.mu.Unlock()
 	if extend {

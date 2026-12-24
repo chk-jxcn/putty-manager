@@ -821,154 +821,193 @@ mgr_specials[] = {
  * the user opened, the manager asks here. The question is shown on a
  * worker thread, so this window keeps working and the box appears on
  * the desktop the user is on; the answer reaches the main thread
- * through a handle wait. "No" is the default button so a stray Enter
- * never grants access. The box has no time limit of its own: the
+ * through a handle wait. The box has no time limit of its own: the
  * manager withdraws it ("cancelask") when the agent's request times out
  * or the agent goes away.
  */
+/* Text for a read-only edit control, which wants CRLF line ends. */
+static wchar_t *mgr_dialog_text(const char *text)
+{
+    strbuf *t = strbuf_new();
+    for (const char *p = text; *p; p++) {
+        if (*p == '\n')
+            put_byte(t, '\r');
+        put_byte(t, *p);
+    }
+    wchar_t *w = dup_mb_to_wc(CP_UTF8, t->s);
+    strbuf_free(t);
+    return w;
+}
+
 static struct {
     bool active;
     char *reply_id;
     char *cancel_id;      /* pending "cancelask": answered once closed */
-    wchar_t *text, *caption;
-    int result;
+    wchar_t *text;
+    int result;           /* IDYES allow, IDNO deny, IDCANCEL withdrawn */
     HANDLE thread, done;
     HandleWait *hw;
 } mgr_ask;
 
-/* The box needs an answer, so it must come up in front of whatever the
- * user is doing. MB_SETFOREGROUND alone is refused by the foreground
- * lock (this process is in the background), which only flashes the
- * taskbar button. So the box's window is caught as it activates within
- * this thread, and once the modal loop runs it is brought forward with
- * the input-attach method the "focus" command uses. The same thread
- * timer closes the box when the manager withdraws the question
- * (EndDialog has to be called on the box's own thread). */
-static HHOOK mgr_ask_hook;
-static HWND mgr_ask_box;
-static volatile LONG mgr_ask_cancel;
-static bool mgr_ask_raised;
+/*
+ * The boxes that ask the user to decide (agent access, human review)
+ * come up in front of whatever the user is doing, so the user may be
+ * typing or clicking at that moment. Nothing they were doing may answer
+ * them:
+ *   - no keyboard path to an answer: the buttons have no accelerators,
+ *     no default button and no tab stops, the focus starts on the
+ *     read-only text, Enter and Esc do nothing, and neither do Alt+F4
+ *     or the keyboard system menu;
+ *   - for the first second the buttons and the close box are disabled,
+ *     which also tells the user to stop and look.
+ * After that a click answers; closing with the mouse means no.
+ */
+#define MGR_GUARD_MS 1000
+#define MGR_GUARD_TIMER 2
+
+static void mgr_guard_enable(HWND dlg, const int *ids, size_t n, bool on)
+{
+    for (size_t i = 0; i < n; i++)
+        EnableWindow(GetDlgItem(dlg, ids[i]), on);
+    EnableMenuItem(GetSystemMenu(dlg, FALSE), SC_CLOSE,
+                   MF_BYCOMMAND | (on ? MF_ENABLED : MF_GRAYED));
+}
+
+static void mgr_guard_start(HWND dlg, const int *ids, size_t n, int focus)
+{
+    mgr_guard_enable(dlg, ids, n, false);
+    SetFocus(GetDlgItem(dlg, focus));
+    SetTimer(dlg, MGR_GUARD_TIMER, MGR_GUARD_MS, NULL);
+}
+
+/* WM_TIMER: true if it was the guard's timer (the buttons now work). */
+static bool mgr_guard_timer(HWND dlg, WPARAM id, const int *ids, size_t n)
+{
+    if (id != MGR_GUARD_TIMER)
+        return false;
+    KillTimer(dlg, MGR_GUARD_TIMER);
+    mgr_guard_enable(dlg, ids, n, true);
+    return true;
+}
+
+/* A button's WM_COMMAND counts only once the buttons work. */
+static bool mgr_guard_open(HWND dlg, int id)
+{
+    return IsWindowEnabled(GetDlgItem(dlg, id));
+}
+
+/* WM_SYSCOMMAND: 1 if the user closed the box with the mouse (once it
+ * works), 0 if the command is swallowed, -1 for the default handling. */
+static int mgr_guard_syscommand(HWND dlg, WPARAM wp, LPARAM lp, int button)
+{
+    UINT cmd = wp & 0xFFF0;
+    if (cmd == SC_KEYMENU)                 /* Alt, F10, Alt+Space */
+        return 0;
+    if (cmd != SC_CLOSE)
+        return -1;
+    bool keyboard = lp == 0 || lp == -1 || (GetKeyState(VK_MENU) & 0x8000);
+    return !keyboard && mgr_guard_open(dlg, button) ? 1 : 0;
+}
 
 /* The time limit is shown under the question: a progress bar going from
- * full to empty, as wide as the text, with the time left below it. They
- * sit in blank lines added at the end of the text, so the box's own
- * layout (icon, buttons, size, DPI) stays as Windows made it. The
- * deadline (GetTickCount64) and the span the full bar stands for come
- * from askcontrol, and askdeadline moves them when another waiting
- * request has a later limit. */
-#define MGR_ASK_RESERVED_LINES 3
+ * full to empty, with the time left below it. The deadline
+ * (GetTickCount64) and the span the full bar stands for come from
+ * askcontrol, and askdeadline moves them when another waiting request
+ * has a later limit. */
+static volatile LONG mgr_ask_cancel;
 static volatile LONGLONG mgr_ask_deadline, mgr_ask_span;
-static HWND mgr_ask_bar, mgr_ask_left;
 static int mgr_ask_last_secs;
 
-static void mgr_ask_update_progress(void)
+static void mgr_ask_update_progress(HWND dlg)
 {
-    if (!mgr_ask_bar)
-        return;
     LONGLONG deadline = InterlockedCompareExchange64(&mgr_ask_deadline, 0, 0);
     LONGLONG span = InterlockedCompareExchange64(&mgr_ask_span, 0, 0);
+    if (span <= 0)
+        return;
     LONGLONG left = deadline - (LONGLONG)GetTickCount64();
     if (left < 0)
         left = 0;
-    int pos = span > 0 ? (int)(left * 1000 / span) : 0;
+    int pos = (int)(left * 1000 / span);
     if (pos > 1000)
         pos = 1000;
-    SendMessage(mgr_ask_bar, PBM_SETPOS, pos, 0);
+    SendDlgItemMessage(dlg, IDC_MA_BAR, PBM_SETPOS, pos, 0);
     int secs = (int)((left + 999) / 1000);
     if (secs != mgr_ask_last_secs) {
         wchar_t buf[64];
         mgr_ask_last_secs = secs;
         _snwprintf(buf, lenof(buf), L"Time left: %d:%02d", secs / 60, secs % 60);
         buf[lenof(buf) - 1] = L'\0';
-        SetWindowTextW(mgr_ask_left, buf);
+        SetDlgItemTextW(dlg, IDC_MA_LEFT, buf);
     }
 }
 
-static void mgr_ask_add_progress(HWND box)
-{
-    HWND text = GetDlgItem(box, 0xFFFF);   /* the message box's text */
-    if (!text)
-        return;
-    RECT r;
-    GetWindowRect(text, &r);
-    MapWindowPoints(NULL, box, (POINT *)&r, 2);
-    HFONT font = (HFONT)SendMessage(text, WM_GETFONT, 0, 0);
-    HDC dc = GetDC(text);
-    HGDIOBJ oldfont = SelectObject(dc, font);
-    TEXTMETRIC tm;
-    GetTextMetrics(dc, &tm);
-    SelectObject(dc, oldfont);
-    ReleaseDC(text, dc);
-    int lh = tm.tmHeight + tm.tmExternalLeading;
-    int w = r.right - r.left;
-    int top = r.bottom - MGR_ASK_RESERVED_LINES * lh;
-    if (top <= r.top)
-        return;
-    /* Hand the blank lines over to the new controls. */
-    SetWindowPos(text, NULL, 0, 0, w, top - r.top,
-                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    HINSTANCE inst = (HINSTANCE)GetWindowLongPtr(box, GWLP_HINSTANCE);
-    mgr_ask_bar = CreateWindowExW(0, PROGRESS_CLASSW, NULL,
-                                  WS_CHILD | WS_VISIBLE,
-                                  r.left, top + lh / 2, w, lh * 3 / 4,
-                                  box, NULL, inst, NULL);
-    mgr_ask_left = CreateWindowExW(0, L"STATIC", L"",
-                                   WS_CHILD | WS_VISIBLE | SS_LEFT,
-                                   r.left, top + lh * 3 / 2, w, lh,
-                                   box, NULL, inst, NULL);
-    if (!mgr_ask_bar || !mgr_ask_left)
-        return;
-    SendMessage(mgr_ask_bar, PBM_SETRANGE32, 0, 1000);
-    SendMessage(mgr_ask_left, WM_SETFONT, (WPARAM)font, FALSE);
-    mgr_ask_last_secs = -1;
-    mgr_ask_update_progress();
-}
+static const int mgr_ask_buttons[] = { IDC_MA_ALLOW, IDC_MA_DENY };
 
-static LRESULT CALLBACK mgr_ask_cbt(int code, WPARAM wp, LPARAM lp)
+static INT_PTR CALLBACK mgr_ask_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 {
-    if (code == HCBT_ACTIVATE && !mgr_ask_box)
-        mgr_ask_box = (HWND)wp;
-    return CallNextHookEx(mgr_ask_hook, code, wp, lp);
-}
-
-static void CALLBACK mgr_ask_tick(HWND hwnd, UINT msg, UINT_PTR id,
-                                  DWORD now)
-{
-    if (!mgr_ask_box || !IsWindow(mgr_ask_box))
-        return;
-    if (InterlockedCompareExchange(&mgr_ask_cancel, 0, 0)) {
-        EndDialog(mgr_ask_box, IDCANCEL);
-        return;
-    }
-    if (!mgr_ask_raised) {
-        mgr_ask_raised = true;
-        if (InterlockedCompareExchange64(&mgr_ask_span, 0, 0) > 0)
-            mgr_ask_add_progress(mgr_ask_box);
-        SetWindowPos(mgr_ask_box, HWND_TOPMOST, 0, 0, 0, 0,
+    switch (msg) {
+      case WM_INITDIALOG:
+        SetDlgItemTextW(dlg, IDC_MA_TEXT, mgr_ask.text);
+        if (InterlockedCompareExchange64(&mgr_ask_span, 0, 0) > 0) {
+            SendDlgItemMessage(dlg, IDC_MA_BAR, PBM_SETRANGE32, 0, 1000);
+            mgr_ask_last_secs = -1;
+            mgr_ask_update_progress(dlg);
+        } else {
+            ShowWindow(GetDlgItem(dlg, IDC_MA_BAR), SW_HIDE);
+            ShowWindow(GetDlgItem(dlg, IDC_MA_LEFT), SW_HIDE);
+        }
+        /* It needs an answer, so it comes up in front of whatever the
+         * user is doing (this process is in the background, so the
+         * foreground lock has to be got round; see mgr_focus_window). */
+        mgr_guard_start(dlg, mgr_ask_buttons, lenof(mgr_ask_buttons),
+                        IDC_MA_TEXT);  /* before it is shown */
+        SetWindowPos(dlg, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-        mgr_focus_window(mgr_ask_box);
+        mgr_focus_window(dlg);
+        SetFocus(GetDlgItem(dlg, IDC_MA_TEXT));
+        SetTimer(dlg, 1, 50, NULL);
+        return FALSE;                  /* we set the focus */
+      case WM_TIMER:
+        if (mgr_guard_timer(dlg, wp, mgr_ask_buttons,
+                            lenof(mgr_ask_buttons)))
+            return TRUE;
+        if (InterlockedCompareExchange(&mgr_ask_cancel, 0, 0))
+            EndDialog(dlg, IDCANCEL);  /* the manager withdrew it */
+        else
+            mgr_ask_update_progress(dlg);
+        return TRUE;
+      case WM_SYSCOMMAND:
+        switch (mgr_guard_syscommand(dlg, wp, lp, IDC_MA_DENY)) {
+          case 1: EndDialog(dlg, IDNO); return TRUE;
+          case 0: SetWindowLongPtr(dlg, DWLP_MSGRESULT, 0); return TRUE;
+        }
+        break;
+      case WM_COMMAND:
+        /* IDOK/IDCANCEL (Enter, Esc) are ignored on purpose. */
+        switch (LOWORD(wp)) {
+          case IDC_MA_ALLOW:
+            if (mgr_guard_open(dlg, IDC_MA_ALLOW))
+                EndDialog(dlg, IDYES);
+            return TRUE;
+          case IDC_MA_DENY:
+            if (mgr_guard_open(dlg, IDC_MA_DENY))
+                EndDialog(dlg, IDNO);
+            return TRUE;
+        }
+        return TRUE;
+      case WM_DESTROY:
+        KillTimer(dlg, 1);
+        KillTimer(dlg, MGR_GUARD_TIMER);
+        break;
     }
-    mgr_ask_update_progress();
+    return FALSE;
 }
 
 static DWORD WINAPI mgr_ask_thread(LPVOID param)
 {
-    UINT flags = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 |
-        MB_TOPMOST | MB_SETFOREGROUND;
-    mgr_ask_box = NULL;
-    mgr_ask_bar = mgr_ask_left = NULL;
-    mgr_ask_raised = false;
-    mgr_ask_hook = SetWindowsHookEx(WH_CBT, mgr_ask_cbt, NULL,
-                                    GetCurrentThreadId());
-    /* Runs inside the box's modal loop. */
-    UINT_PTR timer = SetTimer(NULL, 0, 50, mgr_ask_tick);
-    mgr_ask.result = MessageBoxW(NULL, mgr_ask.text, mgr_ask.caption, flags);
-    KillTimer(NULL, timer);
-    if (mgr_ask_hook)
-        UnhookWindowsHookEx(mgr_ask_hook);
-    mgr_ask_hook = NULL;
-    mgr_ask_box = NULL;
-    mgr_ask_bar = mgr_ask_left = NULL;     /* destroyed with the box */
+    INT_PTR r = DialogBoxParamW(hinst, MAKEINTRESOURCEW(IDD_MGR_ASK),
+                                NULL, mgr_ask_proc, 0);
+    mgr_ask.result = (r == IDYES || r == IDNO) ? (int)r : IDCANCEL;
     SetEvent(mgr_ask.done);
     return 0;
 }
@@ -991,7 +1030,6 @@ static void mgr_ask_finished(void *ctx)
     sfree(mgr_ask.reply_id);
     sfree(mgr_ask.cancel_id);
     sfree(mgr_ask.text);
-    sfree(mgr_ask.caption);
     memset(&mgr_ask, 0, sizeof(mgr_ask));
     InterlockedExchange(&mgr_ask_cancel, 0);
     InterlockedExchange64(&mgr_ask_span, 0);
@@ -1019,18 +1057,11 @@ static void mgr_ask_start(const char *id, const char *text, DWORD timeout)
     InterlockedExchange(&mgr_ask_cancel, 0);
     mgr_ask.active = true;
     mgr_ask.reply_id = dupstr(id);
-    if (timeout) {
-        /* Blank lines (holding a space, so they are measured) where the
-         * progress bar and the time left go. */
-        char *t = dupprintf("%s\n \n \n ", text);
-        mgr_ask.text = dup_mb_to_wc(CP_UTF8, t);
-        sfree(t);
+    mgr_ask.text = mgr_dialog_text(text);
+    if (timeout)
         mgr_ask_set_deadline(timeout);
-    } else {
-        mgr_ask.text = dup_mb_to_wc(CP_UTF8, text);
+    else
         InterlockedExchange64(&mgr_ask_span, 0);
-    }
-    mgr_ask.caption = dup_mb_to_wc(CP_UTF8, "PuTTY - agent access request");
     mgr_ask.done = CreateEvent(NULL, TRUE, FALSE, NULL);
     mgr_ask.hw = add_handle_wait(mgr_ask.done, mgr_ask_finished, NULL);
     mgr_ask.thread = CreateThread(NULL, 0, mgr_ask_thread, NULL, 0, NULL);
@@ -1128,6 +1159,8 @@ static void mgr_hr_take_note(HWND dlg)
     mgr_hr.note = w;
 }
 
+static const int mgr_hr_buttons[] = { IDC_MR_APPROVE, IDC_MR_REJECT };
+
 static INT_PTR CALLBACK mgr_hr_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
@@ -1136,14 +1169,18 @@ static INT_PTR CALLBACK mgr_hr_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         SendDlgItemMessage(dlg, IDC_MR_BAR, PBM_SETRANGE32, 0, 1000);
         mgr_hr_update(dlg);
         SetTimer(dlg, 1, 200, NULL);
+        /* Focus on the read-only text, not the note: going into the
+         * note is the user's own step, and it stops the countdown. */
+        mgr_guard_start(dlg, mgr_hr_buttons, lenof(mgr_hr_buttons),
+                        IDC_MR_TEXT);  /* before it is shown */
         SetWindowPos(dlg, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         mgr_focus_window(dlg);
-        /* Focus on Reject, not the note: going into the note is the
-         * user's own step, and it stops the countdown. */
-        SetFocus(GetDlgItem(dlg, IDC_MR_REJECT));
+        SetFocus(GetDlgItem(dlg, IDC_MR_TEXT));
         return FALSE;                  /* we set the focus */
       case WM_TIMER:
+        if (mgr_guard_timer(dlg, wp, mgr_hr_buttons, lenof(mgr_hr_buttons)))
+            return TRUE;
         if (InterlockedCompareExchange(&mgr_hr_cancel, 0, 0)) {
             EndDialog(dlg, 4);
         } else if (!mgr_hr.writing && GetTickCount64() >= mgr_hr.deadline) {
@@ -1163,20 +1200,39 @@ static INT_PTR CALLBACK mgr_hr_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             SetEvent(mgr_hr.writing_ev);
             return TRUE;
         }
+        /* IDOK/IDCANCEL (Enter, Esc) are ignored on purpose. */
         switch (LOWORD(wp)) {
           case IDC_MR_APPROVE:
-            mgr_hr_take_note(dlg);
-            EndDialog(dlg, 1);
+            if (mgr_guard_open(dlg, IDC_MR_APPROVE)) {
+                mgr_hr_take_note(dlg);
+                EndDialog(dlg, 1);
+            }
             return TRUE;
           case IDC_MR_REJECT:
-          case IDCANCEL:                /* Esc or the close box: reject */
+            if (mgr_guard_open(dlg, IDC_MR_REJECT)) {
+                mgr_hr_take_note(dlg);
+                EndDialog(dlg, 2);
+            }
+            return TRUE;
+          case IDOK:
+          case IDCANCEL:
+            return TRUE;
+        }
+        break;
+      case WM_SYSCOMMAND:
+        switch (mgr_guard_syscommand(dlg, wp, lp, IDC_MR_REJECT)) {
+          case 1:                       /* the close box: reject */
             mgr_hr_take_note(dlg);
             EndDialog(dlg, 2);
+            return TRUE;
+          case 0:
+            SetWindowLongPtr(dlg, DWLP_MSGRESULT, 0);
             return TRUE;
         }
         break;
       case WM_DESTROY:
         KillTimer(dlg, 1);
+        KillTimer(dlg, MGR_GUARD_TIMER);
         break;
     }
     return FALSE;
@@ -1228,18 +1284,10 @@ static void mgr_hr_start(const char *id, const char *text, DWORD timeout)
     }
     if (!timeout)
         timeout = 300000;
-    /* The read-only edit control wants CRLF line ends. */
-    strbuf *t = strbuf_new();
-    for (const char *p = text; *p; p++) {
-        if (*p == '\n')
-            put_byte(t, '\r');
-        put_byte(t, *p);
-    }
     InterlockedExchange(&mgr_hr_cancel, 0);
     mgr_hr.active = true;
     mgr_hr.reply_id = dupstr(id);
-    mgr_hr.text = dup_mb_to_wc(CP_UTF8, t->s);
-    strbuf_free(t);
+    mgr_hr.text = mgr_dialog_text(text);
     mgr_hr.span = timeout;
     mgr_hr.deadline = GetTickCount64() + timeout;
     mgr_hr.done = CreateEvent(NULL, TRUE, FALSE, NULL);
