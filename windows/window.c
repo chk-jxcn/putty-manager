@@ -645,6 +645,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     }
 
     SetWindowLongPtr(wgs->term_hwnd, GWLP_USERDATA, (LONG_PTR)wgs);
+    set_window_app_user_model_props(wgs->term_hwnd, true);
 
     /*
      * Initialise the fonts, simultaneously correcting the guesses
@@ -2277,6 +2278,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
         return 0;
       }
       case WM_DESTROY:
+        set_window_app_user_model_props(hwnd, false);
         show_mouseptr(wgs, true);
         PostQuitMessage(0);
         return 0;

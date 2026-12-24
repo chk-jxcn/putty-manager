@@ -750,6 +750,7 @@ extern const struct BackendVtable serial_backend;
 void add_session_to_jumplist(const char * const sessionname);
 void remove_session_from_jumplist(const char * const sessionname);
 void clear_jumplist(void);
+void set_window_app_user_model_props(HWND hwnd, bool set);
 bool set_explicit_app_user_model_id(void);
 
 /*

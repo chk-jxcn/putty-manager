@@ -711,6 +711,89 @@ void remove_session_from_jumplist(const char * const sessionname)
     }
 }
 
+/*
+ * Tell Explorer, on the window itself, who we are and how to start us
+ * again. With only the process-wide AppUserModelID (below), pinning the
+ * taskbar button makes a shortcut without our ID; after unpinning it,
+ * the button no longer finds the Recent Sessions jump list and cannot
+ * be pinned again until Explorer restarts. With these properties the
+ * pinned shortcut carries the ID and pinning/unpinning leave the button
+ * alone. They are removed again before the window goes away.
+ */
+static const PROPERTYKEY PKEY_AppUserModel_RelaunchCommand = {
+    {0x9f4c2855, 0x9f79, 0x4b39, {0xa8,0xd0,0xe1,0xd4,0x2d,0xe1,0xd5,0xf3}}, 2
+};
+static const PROPERTYKEY PKEY_AppUserModel_RelaunchIconResource = {
+    {0x9f4c2855, 0x9f79, 0x4b39, {0xa8,0xd0,0xe1,0xd4,0x2d,0xe1,0xd5,0xf3}}, 3
+};
+static const PROPERTYKEY PKEY_AppUserModel_RelaunchDisplayNameResource = {
+    {0x9f4c2855, 0x9f79, 0x4b39, {0xa8,0xd0,0xe1,0xd4,0x2d,0xe1,0xd5,0xf3}}, 4
+};
+static const PROPERTYKEY PKEY_AppUserModel_ID = {
+    {0x9f4c2855, 0x9f79, 0x4b39, {0xa8,0xd0,0xe1,0xd4,0x2d,0xe1,0xd5,0xf3}}, 5
+};
+
+void set_window_app_user_model_props(HWND hwnd, bool set)
+{
+    DECL_WINDOWS_FUNCTION(
+        static, HRESULT, SHGetPropertyStoreForWindow,
+        (HWND, const GUID *, void **));
+    static HMODULE shell32_module = 0;
+    IPropertyStore *pPS = NULL;
+    wchar_t exe[MAX_PATH + 2], icon[MAX_PATH + 8], *name = NULL;
+    const PROPERTYKEY *keys[] = {
+        &PKEY_AppUserModel_ID, &PKEY_AppUserModel_RelaunchCommand,
+        &PKEY_AppUserModel_RelaunchIconResource,
+        &PKEY_AppUserModel_RelaunchDisplayNameResource,
+    };
+    const wchar_t *values[4];
+
+    if (!hwnd)
+        return;
+    if (!shell32_module) {
+        shell32_module = load_system32_dll("Shell32.dll");
+        GET_WINDOWS_FUNCTION_NO_TYPECHECK(
+            shell32_module, SHGetPropertyStoreForWindow);
+    }
+    if (!p_SHGetPropertyStoreForWindow ||
+        !SUCCEEDED(p_SHGetPropertyStoreForWindow(
+                       hwnd, COMPTR(IPropertyStore, &pPS))))
+        return;
+
+    if (set) {
+        DWORD n = GetModuleFileNameW(NULL, exe + 1, MAX_PATH);
+        if (n == 0 || n >= MAX_PATH) {
+            pPS->lpVtbl->Release(pPS);
+            return;
+        }
+        exe[0] = L'"';
+        exe[n + 1] = L'"';
+        exe[n + 2] = L'\0';
+        swprintf(icon, lenof(icon), L"%.*ls,0", (int)n, exe + 1);
+        name = dup_mb_to_wc(DEFAULT_CODEPAGE, appname);
+        values[0] = get_app_user_model_id();
+        values[1] = exe;
+        values[2] = icon;
+        values[3] = name;
+    }
+
+    for (size_t j = 0; j < lenof(keys); j++) {
+        /* The ID goes last when setting and first when clearing, so
+         * Explorer never sees an ID without the relaunch details. */
+        size_t i = set ? lenof(keys) - 1 - j : j;
+        PROPVARIANT pv;
+        PropVariantInit(&pv);
+        if (set) {
+            pv.vt = VT_LPWSTR;
+            pv.pwszVal = (wchar_t *)values[i];
+        }
+        pPS->lpVtbl->SetValue(pPS, keys[i], &pv);
+    }
+    pPS->lpVtbl->Commit(pPS);
+    pPS->lpVtbl->Release(pPS);
+    sfree(name);
+}
+
 /* Set Explicit App User Model Id to fix removable media error with
    jump lists */
 
