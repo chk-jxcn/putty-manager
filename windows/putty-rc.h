@@ -61,6 +61,8 @@
 #define IDC_MA_LEFT      1113
 #define IDC_MA_ALLOW     1114
 #define IDC_MA_DENY      1115
+#define IDC_MA_ICON      1116
+#define IDC_MA_FOCUS     1117
 
 #define ID_CUSTOM_CHMFILE 2000
 #define TYPE_CUSTOM_CHMFILE 2000

@@ -942,13 +942,86 @@ static void mgr_ask_update_progress(HWND dlg)
 }
 
 static const int mgr_ask_buttons[] = { IDC_MA_ALLOW, IDC_MA_DENY };
+static int mgr_ask_white;          /* height of the white part, pixels */
+
+static int mgr_dlu(HWND dlg, int x, int y)
+{
+    RECT r = { 0, 0, x, y };
+    MapDialogRect(dlg, &r);
+    return x ? r.right : r.bottom;
+}
+
+/* Size the box to its text, like a message box: question icon and
+ * text (no frame, no scroll bar, not selectable) on white, then the
+ * progress bar and the time left, then the buttons on a grey band. */
+static void mgr_ask_layout(HWND dlg, bool bar)
+{
+    HWND icon = GetDlgItem(dlg, IDC_MA_ICON);
+    HWND text = GetDlgItem(dlg, IDC_MA_TEXT);
+    RECT cr;
+    GetClientRect(dlg, &cr);
+    int W = cr.right, mx = mgr_dlu(dlg, 10, 0), my = mgr_dlu(dlg, 0, 10);
+    UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
+
+    int icw = GetSystemMetrics(SM_CXICON), ich = GetSystemMetrics(SM_CYICON);
+    SendMessage(icon, STM_SETICON, (WPARAM)LoadIcon(NULL, IDI_QUESTION), 0);
+    SetWindowPos(icon, NULL, mx, my, icw, ich, flags);
+
+    int tx = mx + icw + mgr_dlu(dlg, 8, 0), tw = W - tx - mx;
+    HDC dc = GetDC(text);
+    HGDIOBJ old = SelectObject(dc, (HFONT)SendMessage(text, WM_GETFONT, 0, 0));
+    RECT tr = { 0, 0, tw, 0 };
+    DrawTextW(dc, mgr_ask.text, -1, &tr,
+              DT_CALCRECT | DT_WORDBREAK | DT_EXPANDTABS | DT_NOPREFIX);
+    TEXTMETRIC tm;
+    GetTextMetrics(dc, &tm);
+    SelectObject(dc, old);
+    ReleaseDC(text, dc);
+    SetWindowPos(text, NULL, tx, my, tw, tr.bottom, flags);
+    int y = my + tr.bottom;
+
+    if (bar) {
+        int lh = tm.tmHeight + tm.tmExternalLeading;
+        y += mgr_dlu(dlg, 0, 8);
+        SetWindowPos(GetDlgItem(dlg, IDC_MA_BAR), NULL, tx, y, tw,
+                     mgr_dlu(dlg, 0, 8), flags);
+        y += mgr_dlu(dlg, 0, 12);
+        SetWindowPos(GetDlgItem(dlg, IDC_MA_LEFT), NULL, tx, y, tw, lh, flags);
+        y += lh;
+    }
+    if (y < my + ich)
+        y = my + ich;
+    y += my;
+    mgr_ask_white = y;
+
+    int bw = mgr_dlu(dlg, 50, 0), bh = mgr_dlu(dlg, 0, 14);
+    int pad = mgr_dlu(dlg, 0, 7), gap = mgr_dlu(dlg, 6, 0);
+    int by = y + pad;
+    SetWindowPos(GetDlgItem(dlg, IDC_MA_DENY), NULL, W - mx - bw, by,
+                 bw, bh, flags);
+    SetWindowPos(GetDlgItem(dlg, IDC_MA_ALLOW), NULL,
+                 W - mx - 2 * bw - gap, by, bw, bh, flags);
+    int H = by + bh + pad;
+
+    RECT wr;
+    GetWindowRect(dlg, &wr);
+    int ww = wr.right - wr.left, wh = wr.bottom - wr.top - cr.bottom + H;
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    GetMonitorInfo(MonitorFromWindow(dlg, MONITOR_DEFAULTTONEAREST), &mi);
+    SetWindowPos(dlg, NULL,
+                 (mi.rcWork.left + mi.rcWork.right - ww) / 2,
+                 (mi.rcWork.top + mi.rcWork.bottom - wh) / 2,
+                 ww, wh, flags);
+}
 
 static INT_PTR CALLBACK mgr_ask_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
-      case WM_INITDIALOG:
+      case WM_INITDIALOG: {
+        bool bar = InterlockedCompareExchange64(&mgr_ask_span, 0, 0) > 0;
         SetDlgItemTextW(dlg, IDC_MA_TEXT, mgr_ask.text);
-        if (InterlockedCompareExchange64(&mgr_ask_span, 0, 0) > 0) {
+        if (bar) {
             SendDlgItemMessage(dlg, IDC_MA_BAR, PBM_SETRANGE32, 0, 1000);
             mgr_ask_last_secs = -1;
             mgr_ask_update_progress(dlg);
@@ -956,17 +1029,41 @@ static INT_PTR CALLBACK mgr_ask_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             ShowWindow(GetDlgItem(dlg, IDC_MA_BAR), SW_HIDE);
             ShowWindow(GetDlgItem(dlg, IDC_MA_LEFT), SW_HIDE);
         }
+        mgr_ask_layout(dlg, bar);
         /* It needs an answer, so it comes up in front of whatever the
          * user is doing (this process is in the background, so the
          * foreground lock has to be got round; see mgr_focus_window). */
         mgr_guard_start(dlg, mgr_ask_buttons, lenof(mgr_ask_buttons),
-                        IDC_MA_TEXT);  /* before it is shown */
+                        IDC_MA_FOCUS);  /* before it is shown */
         SetWindowPos(dlg, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         mgr_focus_window(dlg);
-        SetFocus(GetDlgItem(dlg, IDC_MA_TEXT));
+        SetFocus(GetDlgItem(dlg, IDC_MA_FOCUS));
         SetTimer(dlg, 1, 50, NULL);
         return FALSE;                  /* we set the focus */
+      }
+      case WM_ERASEBKGND: {
+        HDC dc = (HDC)wp;
+        RECT r;
+        GetClientRect(dlg, &r);
+        FillRect(dc, &r, GetSysColorBrush(COLOR_3DFACE));
+        r.bottom = mgr_ask_white;
+        FillRect(dc, &r, GetSysColorBrush(COLOR_WINDOW));
+        SetWindowLongPtr(dlg, DWLP_MSGRESULT, TRUE);
+        return TRUE;
+      }
+      case WM_CTLCOLORSTATIC: {
+        int id = GetDlgCtrlID((HWND)lp);
+        if (id == IDC_MA_TEXT || id == IDC_MA_LEFT || id == IDC_MA_ICON ||
+            id == IDC_MA_FOCUS) {
+            SetBkMode((HDC)wp, TRANSPARENT);
+            SetTextColor((HDC)wp, GetSysColor(COLOR_WINDOWTEXT));
+            return (INT_PTR)GetSysColorBrush(COLOR_WINDOW);
+        }
+        break;
+      }
+      case WM_CLOSE:                   /* only the mouse closes it: */
+        return TRUE;                   /* see WM_SYSCOMMAND */
       case WM_TIMER:
         if (mgr_guard_timer(dlg, wp, mgr_ask_buttons,
                             lenof(mgr_ask_buttons)))

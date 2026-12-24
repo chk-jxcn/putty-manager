@@ -93,16 +93,22 @@ BEGIN
 END
 
 /* No accelerators, no default button, no tab stops: see mgr_guard_*. */
-IDD_MGR_ASK DIALOG DISCARDABLE 0, 0, 320, 196
+/* Laid out like a message box at run time (mgr_ask_layout): icon and
+ * text on white, buttons on the grey band below. The invisible focus
+ * holder is the only tab stop, so the dialog manager never puts the
+ * focus on a button. */
+IDD_MGR_ASK DIALOGEX DISCARDABLE 0, 0, 300, 160
 STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "PuTTY - agent access request"
-FONT 8, "MS Shell Dlg"
+FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
-    EDITTEXT IDC_MA_TEXT, 8, 8, 304, 134, ES_READONLY | ES_MULTILINE | ES_LEFT | ES_AUTOVSCROLL | WS_VSCROLL | NOT WS_TABSTOP, WS_EX_STATICEDGE
-    CONTROL "", IDC_MA_BAR, "msctls_progress32", WS_CHILD | WS_VISIBLE, 8, 150, 304, 8
-    LTEXT "", IDC_MA_LEFT, 8, 162, 304, 10, SS_NOPREFIX
-    PUSHBUTTON "Allow", IDC_MA_ALLOW, 196, 176, 54, 14, NOT WS_TABSTOP
-    PUSHBUTTON "Deny", IDC_MA_DENY, 258, 176, 54, 14, NOT WS_TABSTOP
+    LTEXT "", IDC_MA_FOCUS, 0, 0, 0, 0, WS_TABSTOP
+    ICON "", IDC_MA_ICON, 10, 10, 21, 20
+    LTEXT "", IDC_MA_TEXT, 39, 10, 251, 100, SS_NOPREFIX
+    CONTROL "", IDC_MA_BAR, "msctls_progress32", WS_CHILD | WS_VISIBLE, 39, 118, 251, 8
+    LTEXT "", IDC_MA_LEFT, 39, 130, 251, 9, SS_NOPREFIX
+    PUSHBUTTON "Allow", IDC_MA_ALLOW, 184, 142, 50, 14, NOT WS_TABSTOP
+    PUSHBUTTON "Deny", IDC_MA_DENY, 240, 142, 50, 14, NOT WS_TABSTOP
 END
 
 /* Accelerators used: c */
