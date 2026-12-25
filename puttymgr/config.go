@@ -74,7 +74,7 @@ func defaultConfig() *Config {
 		LinkPort:                  8766,
 		HostKeyPolicy:             "accept-new",
 		KeepExitedSeconds:         3600,
-		ArchiveKeepDays:           180,
+		ArchiveKeepDays:           0,
 		DefaultDesktop:            2,
 		RememberPasswords:         true,
 		OutputBufferMB:            8,

@@ -49,7 +49,7 @@ func settingDefs() []SettingDef {
 		{Key: "keep_exited_seconds", Group: "General", Type: "int", Label: "Keep exited sessions in memory", Default: d.KeepExitedSeconds, Min: ip(0), Max: ip(30 * 86400), Unit: "s",
 			Help: "How long the session API can still read an exited session's in-memory output. It is in the archive either way."},
 		{Key: "archive_keep_days", Group: "General", Type: "int", Label: "Keep archived sessions", Default: d.ArchiveKeepDays, Min: ip(0), Max: ip(36500), Unit: "days",
-			Help: "Exited sessions stay in the archive (searchable, reconnectable) this long; 0 = forever. Log files follow the log retention settings."},
+			Help: "Exited sessions stay in the archive (searchable, reconnectable) this long; 0 = forever (default). Their logs are kept either way (monthly zips)."},
 		{Key: "remember_passwords", Group: "General", Type: "bool", Label: "Remember passwords for reconnect", Default: d.RememberPasswords,
 			Help: "Passwords given when opening a session are kept in the manager's memory only (never on disk) and used to log in again on reconnect."},
 		{Key: "autostart", Group: "General", Type: "bool", Label: "Start with Windows", Default: false,

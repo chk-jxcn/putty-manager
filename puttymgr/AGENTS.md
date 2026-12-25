@@ -225,7 +225,7 @@ All output is also logged continuously (setting `log_dir`, default `<install>\lo
   - Every match carries `time` (when it was written). With `text`, `from`/`to` also restrict which log lines count. Searching is fast (hundreds of MB per second, all cores); `scanned_bytes`/`elapsed_ms` report the work.
 - `POST /api/sessions/{id}/reconnect` works with archived ids (reopens the window, same id, old logs attached)
 - `PATCH /api/archive/{id}` `{agent_control, name}` and `DELETE /api/archive/{id}[?logs=1]` are user-only.
-- Entries are kept `archive_keep_days` (default 180).
+- Entries are kept `archive_keep_days` (default 0 = forever).
 
 ### Settings
 - `GET /api/settings` → `{settings, defs, config_file, restart_required}` — `defs` describes every key (type, min/max, unit, default, help, restart).
