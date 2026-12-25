@@ -74,6 +74,8 @@ dialog.xwide form { max-height: calc(100vh - 60px); overflow: auto; }
 .afilters label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
 .afilters input { min-width: 0; }
 .asum { color: var(--muted); font-size: 12px; margin: 4px 0 8px; }
+.pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; color: var(--muted); font-size: 12px; }
+.pager:empty { display: none; }
 table.arch { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.arch th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--panel); }
 table.arch td { padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -313,6 +315,7 @@ code.tok { font-family: var(--mono); font-size: 13px; background: var(--panel2);
     <table class="arch"><thead><tr>
       <th title="Allow agents to use this session">Agents</th><th>ID</th><th>Name</th><th>Target</th><th>Started</th><th>Ended</th><th>Log</th><th></th>
     </tr></thead><tbody id="aBody"></tbody></table>
+    <div class="pager" id="aPager"></div>
     <div class="actions"><button type="button" id="aClear">Clear filters</button><button value="cancel" formnovalidate>Close</button></div>
   </form>
 </dialog>
@@ -386,6 +389,21 @@ async function api(method, path, body, timeoutMs) {
   let data; try { data = JSON.parse(txt); } catch { data = txt; }
   if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
   return data;
+}
+
+for (const d of document.querySelectorAll('dialog')) {
+  // Both the press and the release must be outside, so selecting text
+  // or dragging from inside the dialog never closes it.
+  let downOutside = false;
+  const outside = e => {
+    const r = d.getBoundingClientRect();
+    return e.target === d && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
+  };
+  d.addEventListener('mousedown', e => { downOutside = outside(e); });
+  d.addEventListener('click', e => {
+    if (downOutside && outside(e) && (d.id !== 'tokDlg' || token)) d.close('cancel');
+    downOutside = false;
+  });
 }
 
 function askToken(msg) {
@@ -952,25 +970,49 @@ function logUrl(id, from, to) {
   if (to) qs.set('to', to instanceof Date ? to.toISOString() : to);
   return `/api/archive/${encodeURIComponent(id)}/log?` + qs.toString();
 }
-$('archBtn').onclick = () => { $('archDlg').showModal(); searchArchive(); };
-$('aClear').onclick = () => { for (const k of ['aQ', 'aHost', 'aFrom', 'aTo', 'aText']) $(k).value = ''; searchArchive(); };
+const ARCH_PAGE = 50;
+let archOffset = 0, archMatched = 0;
+$('archBtn').onclick = () => { $('archDlg').showModal(); searchArchive(0); };
+$('aClear').onclick = () => { for (const k of ['aQ', 'aHost', 'aFrom', 'aTo', 'aText']) $(k).value = ''; searchArchive(0); };
+$('aPager').addEventListener('click', e => {
+  const b = e.target.closest('button[data-page]');
+  if (b) searchArchive(Math.max(0, archOffset + Number(b.dataset.page) * ARCH_PAGE));
+});
+function renderPager() {
+  if (archMatched <= ARCH_PAGE) { $('aPager').innerHTML = ''; return; }
+  const page = Math.floor(archOffset / ARCH_PAGE) + 1, pages = Math.ceil(archMatched / ARCH_PAGE);
+  $('aPager').innerHTML = `<span>${archOffset + 1}–${Math.min(archOffset + ARCH_PAGE, archMatched)} of ${archMatched} · page ${page} of ${pages}</span>
+    <button type="button" data-page="${-(page - 1)}" ${page > 1 ? '' : 'disabled'}>« First</button>
+    <button type="button" data-page="-1" ${page > 1 ? '' : 'disabled'}>‹ Previous</button>
+    <button type="button" data-page="1" ${page < pages ? '' : 'disabled'}>Next ›</button>
+    <button type="button" data-page="${pages - page}" ${page < pages ? '' : 'disabled'}>Last »</button>`;
+}
 $('archForm').addEventListener('submit', e => {
   if (e.submitter && e.submitter.value === 'cancel') return;
   e.preventDefault();
-  searchArchive();
+  searchArchive(0);
 });
-async function searchArchive() {
-  const qs = new URLSearchParams();
+// offset: first match to show (a new search starts at 0; omitted = stay on this page)
+async function searchArchive(offset) {
+  if (offset !== undefined) archOffset = offset;
+  const qs = new URLSearchParams({ limit: ARCH_PAGE, offset: archOffset });
   const map = { q: 'aQ', host: 'aHost', from: 'aFrom', to: 'aTo', text: 'aText' };
   for (const [k, id] of Object.entries(map)) { const v = $(id).value.trim(); if (v) qs.set(k, v); }
   $('aErr').textContent = '';
   $('aSum').textContent = $('aText').value.trim() ? 'Searching logs…' : 'Loading…';
   $('aGo').disabled = true;
   try {
-    const r = await api('GET', '/api/archive?' + qs.toString());
+    let r = await api('GET', '/api/archive?' + qs.toString());
+    if (!(r.sessions || []).length && archOffset > 0 && r.matched > 0) {
+      // the page went away (e.g. its last row was deleted): show the last one
+      archOffset = Math.floor((r.matched - 1) / ARCH_PAGE) * ARCH_PAGE;
+      qs.set('offset', archOffset);
+      r = await api('GET', '/api/archive?' + qs.toString());
+    }
     archRows = r.sessions || [];
+    archMatched = r.matched;
+    renderPager();
     $('aSum').textContent = `${r.matched} of ${r.total} archived sessions` +
-      (r.matched > archRows.length ? ` (showing ${archRows.length})` : '') +
       (r.scanned_bytes ? ` · searched ${kb(r.scanned_bytes)} of logs in ${(r.elapsed_ms / 1000).toFixed(1)} s` : '') +
       (r.partial ? ' — log search stopped early, narrow the filters' : '');
     renderArchive();

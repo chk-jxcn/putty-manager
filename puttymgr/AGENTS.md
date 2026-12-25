@@ -218,7 +218,7 @@ All output is also logged continuously (setting `log_dir`, default `<install>\lo
 - `POST /api/sessions/{id}/disconnect` → drop the connection, keep the window.
 
 ### Archive (exited sessions)
-- `GET /api/archive?q=&host=&from=YYYY-MM-DD&to=YYYY-MM-DD&text=&limit=` → `{sessions:[{id, name, proto, host, port, user, title, created_at, exited_at, agent_control, log_files, log_bytes, reconnectable, matches:[{line}], match_count}], total, matched, partial}`
+- `GET /api/archive?q=&host=&from=YYYY-MM-DD&to=YYYY-MM-DD&text=&limit=&offset=` → `{sessions:[{id, name, proto, host, port, user, title, created_at, exited_at, agent_control, log_files, log_bytes, reconnectable, matches:[{line}], match_count}], total, matched, offset, partial}` (page with `offset`/`limit`)
   - `q`: id/name/host/user/title/protocol; `host`: host or IP substring; `from`/`to`: session active in that range; `text`: searches the logs (matching lines returned). Newest first.
   - Logs of the user's sessions without agent access are not searched for agents (`skipped_no_access`).
 - `GET /api/archive/{id}/log[?format=raw][&from=&to=]` → log, optionally only a time range (same access rule)

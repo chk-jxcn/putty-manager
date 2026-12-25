@@ -244,18 +244,20 @@ type ArchiveView struct {
 }
 
 type ArchiveQuery struct {
-	Q     string `json:"q"`     // id, name, host, user, title, protocol
-	Host  string `json:"host"`  // host / IP substring
-	From  string `json:"from"`  // date (YYYY-MM-DD) or RFC3339: active on/after
-	To    string `json:"to"`    // date or RFC3339: active on/before
-	Text  string `json:"text"`  // search the session logs
-	Limit int    `json:"limit"` // default 200
+	Q      string `json:"q"`      // id, name, host, user, title, protocol
+	Host   string `json:"host"`   // host / IP substring
+	From   string `json:"from"`   // date (YYYY-MM-DD) or RFC3339: active on/after
+	To     string `json:"to"`     // date or RFC3339: active on/before
+	Text   string `json:"text"`   // search the session logs
+	Limit  int    `json:"limit"`  // page size, default 200
+	Offset int    `json:"offset"` // matches to skip (paging)
 }
 
 type ArchiveResult struct {
 	Sessions []ArchiveView `json:"sessions"`
 	Total    int           `json:"total"`   // archived sessions overall
 	Matched  int           `json:"matched"` // matching the filters
+	Offset   int           `json:"offset"`  // first match in Sessions
 	Partial  bool          `json:"partial,omitempty"`
 	Skipped  int           `json:"skipped_no_access,omitempty"`
 	Scanned  int64         `json:"scanned_bytes,omitempty"` // log bytes searched
@@ -315,9 +317,12 @@ func (m *Manager) SearchArchive(q ArchiveQuery, c *Caller) (*ArchiveResult, erro
 			return nil, err
 		}
 	}
-	limit := q.Limit
+	limit, offset := q.Limit, q.Offset
 	if limit <= 0 {
 		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
 	}
 	online := map[string]bool{}
 	for _, v := range m.List() {
@@ -337,7 +342,7 @@ func (m *Manager) SearchArchive(q ArchiveQuery, c *Caller) (*ArchiveResult, erro
 	sort.Slice(all, func(i, j int) bool { return lastTime(all[i]).After(lastTime(all[j])) })
 
 	start := time.Now()
-	res := &ArchiveResult{Total: len(all)}
+	res := &ArchiveResult{Total: len(all), Offset: offset}
 	ql, hl := strings.ToLower(q.Q), strings.ToLower(q.Host)
 	text := strings.TrimSpace(q.Text)
 	var cands []ArchiveView
@@ -360,22 +365,21 @@ func (m *Manager) SearchArchive(q ArchiveQuery, c *Caller) (*ArchiveResult, erro
 			continue
 		}
 		v := ArchiveView{ArchiveEntry: a, Reconnect: a.LaunchReq != nil || a.Host != ""}
-		parts := a.logParts()
-		v.LogFiles = len(parts)
-		for _, p := range parts {
-			if st, err := os.Stat(p); err == nil {
-				v.LogBytes += st.Size()
-			}
-		}
 		cands = append(cands, v)
-		candParts = append(candParts, parts)
+		candParts = append(candParts, a.logParts())
 	}
 	if text == "" {
 		res.Matched = len(cands)
-		if len(cands) > limit {
-			cands = cands[:limit]
+		end := offset + limit
+		if end > len(cands) {
+			end = len(cands)
 		}
-		res.Sessions = cands
+		res.Sessions = []ArchiveView{}
+		for i := offset; i < end; i++ {
+			v := cands[i]
+			v.addLogSize(candParts[i])
+			res.Sessions = append(res.Sessions, v)
+		}
 		res.Elapsed = time.Since(start).Milliseconds()
 		return res, nil
 	}
@@ -396,12 +400,25 @@ func (m *Manager) SearchArchive(q ArchiveQuery, c *Caller) (*ArchiveResult, erro
 			continue
 		}
 		res.Matched++
-		if len(res.Sessions) < limit {
+		if res.Matched > offset && len(res.Sessions) < limit {
+			v.addLogSize(candParts[i])
 			res.Sessions = append(res.Sessions, v)
 		}
 	}
+	if res.Sessions == nil {
+		res.Sessions = []ArchiveView{}
+	}
 	res.Elapsed = time.Since(start).Milliseconds()
 	return res, nil
+}
+
+func (v *ArchiveView) addLogSize(parts []string) {
+	v.LogFiles = len(parts)
+	for _, p := range parts {
+		if st, err := os.Stat(p); err == nil {
+			v.LogBytes += st.Size()
+		}
+	}
 }
 
 func lastTime(a *ArchiveEntry) time.Time {
@@ -418,6 +435,7 @@ func (a *API) searchArchive(w http.ResponseWriter, r *http.Request) {
 	qv := r.URL.Query()
 	q := ArchiveQuery{Q: qv.Get("q"), Host: qv.Get("host"), From: qv.Get("from"), To: qv.Get("to"), Text: qv.Get("text")}
 	q.Limit, _ = strconv.Atoi(qv.Get("limit"))
+	q.Offset, _ = strconv.Atoi(qv.Get("offset"))
 	res, err := a.m.SearchArchive(q, callerOf(r))
 	if err != nil {
 		writeErr(w, 400, err)

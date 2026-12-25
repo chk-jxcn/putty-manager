@@ -580,6 +580,7 @@ func init() {
 				"q": str("Text in id, name, host, user, title or protocol"), "host": str("Host or IP (substring)"),
 				"from": str("Active on or after this date (YYYY-MM-DD)"), "to": str("Active on or before this date (YYYY-MM-DD)"),
 				"text": str("Search the log contents"), "limit": num("Max sessions returned (default 50)"),
+				"offset": num("Skip this many matches (next page: offset + limit; the result has matched and offset)"),
 			}),
 			handler: func(a *API, args map[string]any) (any, error) {
 				var q ArchiveQuery
