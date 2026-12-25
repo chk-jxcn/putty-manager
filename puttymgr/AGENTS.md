@@ -207,7 +207,7 @@ Ping Rekey`. Arrow/function keys follow the terminal's current mode. Response:
 - `GET /api/sessions/{id}/log[?format=raw][&from=&to=]` → saved output as a download; `from`/`to` (YYYY-MM-DD HH:MM or RFC3339) return only what was written in that range (precision ~10 s)
 - `POST /api/sessions/{id}/save` `{path?, format?: "text"|"raw", since?, append?}` → `{path, bytes}`
 
-All output is also logged continuously (setting `log_dir`, default `<install>\log\`), rotated by size/day and gzip-compressed; `log` / `save` join all parts transparently. `GET /api/sessions/{id}` lists them in `log_files`.
+All output is also logged continuously (setting `log_dir`, default `<install>\log\`), rotated by size/day and gzip-compressed; finished parts of past months are merged into `log\archive\logs-YYYY-MM.zip`, and finished parts are indexed for full-text search (`log\index\`). Nothing is deleted by age. `log` / `save` join all parts transparently, wherever they are. `GET /api/sessions/{id}` lists them in `log_files`.
 
 ### Reconnect
 - `POST /api/sessions/{id}/reconnect` `{force?, password?, wait?=true, timeout_ms?=30000, desktop?}`
@@ -230,7 +230,7 @@ All output is also logged continuously (setting `log_dir`, default `<install>\lo
 ### Settings
 - `GET /api/settings` → `{settings, defs, config_file, restart_required}` — `defs` describes every key (type, min/max, unit, default, help, restart).
 - `PATCH /api/settings` `{"log_dir": "D:\\logs", "log_rotate_mb": 20}` → validated, saved, applied immediately except `listen`/`link_port` (listed in `restart_required`; then `POST /api/restart`).
-- Keys: `putty_path, default_desktop, hostkey_policy, keep_exited_seconds, remember_passwords, autostart, log_enabled, log_dir, log_rotate_mb, log_rotate_daily, log_compress, log_keep_files, log_max_age_days, log_max_total_mb, output_buffer_mb, exec_prompt, exec_timeout_ms, exec_idle_ms, consent_timeout_seconds, review_timeout_seconds, reviewer_idle_seconds, human_review_timeout_seconds, listen, link_port`.
+- Keys: `putty_path, default_desktop, hostkey_policy, keep_exited_seconds, remember_passwords, autostart, log_enabled, log_dir, log_rotate_mb, log_rotate_daily, log_compress, log_keep_files, log_session_max_mb, log_index_period, output_buffer_mb, exec_prompt, exec_timeout_ms, exec_idle_ms, consent_timeout_seconds, review_timeout_seconds, reviewer_idle_seconds, human_review_timeout_seconds, listen, link_port`.
 - `POST /api/settings/regenerate-token` → `{token}` (old token stops working at once). `GET /api/logs/stats`.
 - CLI: `puttymgr settings`, `puttymgr settings key=value ...`.
 

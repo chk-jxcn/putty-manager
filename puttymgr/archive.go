@@ -7,6 +7,7 @@ package main
 // closes while the manager is down is still archived) and when it exits.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -261,6 +262,7 @@ type ArchiveResult struct {
 	Partial  bool          `json:"partial,omitempty"`
 	Skipped  int           `json:"skipped_no_access,omitempty"`
 	Scanned  int64         `json:"scanned_bytes,omitempty"` // log bytes searched
+	Indexed  int           `json:"indexed_files,omitempty"` // log files answered by the index
 	Elapsed  int64         `json:"elapsed_ms"`
 }
 
@@ -347,6 +349,7 @@ func (m *Manager) SearchArchive(q ArchiveQuery, c *Caller) (*ArchiveResult, erro
 	text := strings.TrimSpace(q.Text)
 	var cands []ArchiveView
 	var candParts [][]string
+	dirs := dirCache{} // each log folder is read once per search
 	for _, a := range all {
 		if ql != "" && !strings.Contains(strings.ToLower(strings.Join([]string{a.ID, a.Name, a.Host, a.User, a.Title, a.Proto}, " ")), ql) {
 			continue
@@ -366,7 +369,9 @@ func (m *Manager) SearchArchive(q ArchiveQuery, c *Caller) (*ArchiveResult, erro
 		}
 		v := ArchiveView{ArchiveEntry: a, Reconnect: a.LaunchReq != nil || a.Host != ""}
 		cands = append(cands, v)
-		candParts = append(candParts, a.logParts())
+		if text != "" {
+			candParts = append(candParts, partsOfCached(a.LogSets, dirs))
+		}
 	}
 	if text == "" {
 		res.Matched = len(cands)
@@ -377,30 +382,64 @@ func (m *Manager) SearchArchive(q ArchiveQuery, c *Caller) (*ArchiveResult, erro
 		res.Sessions = []ArchiveView{}
 		for i := offset; i < end; i++ {
 			v := cands[i]
-			v.addLogSize(candParts[i])
+			v.addLogSize(partsOfCached(v.LogSets, dirs))
 			res.Sessions = append(res.Sessions, v)
 		}
 		res.Elapsed = time.Since(start).Milliseconds()
 		return res, nil
 	}
-	// Log search: all parts of all candidates in parallel; hits outside
-	// [from, to] are dropped using the time index.
-	hits, scanned, partial := searchLogs(candParts, text, from, to, start.Add(20*time.Second))
-	res.Scanned, res.Partial = scanned, partial
-	for i, v := range cands {
-		for _, h := range hits[i] {
-			v.MatchCount += h.count
-			for _, mt := range h.matches {
-				if len(v.Matches) < 5 {
-					v.Matches = append(v.Matches, mt)
+	// Log search. Parts in the full-text index (logfts.go) are answered
+	// from it; the others (not indexed yet, or no index) are scanned, all
+	// in parallel, hits outside [from, to] dropped using the time index.
+	ctx, cancel := context.WithDeadline(context.Background(), start.Add(20*time.Second))
+	defer cancel()
+	scanParts := candParts
+	var dbCounts map[string]int
+	if m.lx.usable() && ftsUsable(text) {
+		if counts, err := m.lx.counts(ctx, text, from, to); err == nil {
+			dbCounts = counts
+			scanParts = make([][]string, len(candParts))
+			for i, ps := range candParts {
+				for _, p := range ps {
+					if m.lx.isDone(partKey(p)) {
+						res.Indexed++
+					} else {
+						scanParts[i] = append(scanParts[i], p)
+					}
 				}
 			}
+		} else {
+			m.logf("log index search failed, scanning instead: %v", err)
+		}
+	}
+	hits, scanned, partial := searchLogs(scanParts, text, from, to, start.Add(20*time.Second))
+	res.Scanned, res.Partial = scanned, partial
+	for i, v := range cands {
+		fromIndex := dbCounts[v.ID]
+		v.MatchCount = fromIndex
+		var scanMatches []ArchiveMatch
+		for _, h := range hits[i] {
+			v.MatchCount += h.count
+			scanMatches = append(scanMatches, h.matches...)
 		}
 		if v.MatchCount == 0 {
 			continue
 		}
 		res.Matched++
 		if res.Matched > offset && len(res.Sessions) < limit {
+			if fromIndex > 0 {
+				if dbm, err := m.lx.lines(ctx, v.ID, text, from, to, 5); err == nil {
+					scanMatches = append(dbm, scanMatches...)
+				}
+			}
+			sort.SliceStable(scanMatches, func(a, b int) bool {
+				ta, tb := scanMatches[a].Time, scanMatches[b].Time
+				return ta != nil && tb != nil && ta.Before(*tb)
+			})
+			if len(scanMatches) > 5 {
+				scanMatches = scanMatches[:5]
+			}
+			v.Matches = scanMatches
 			v.addLogSize(candParts[i])
 			res.Sessions = append(res.Sessions, v)
 		}
@@ -415,8 +454,8 @@ func (m *Manager) SearchArchive(q ArchiveQuery, c *Caller) (*ArchiveResult, erro
 func (v *ArchiveView) addLogSize(parts []string) {
 	v.LogFiles = len(parts)
 	for _, p := range parts {
-		if st, err := os.Stat(p); err == nil {
-			v.LogBytes += st.Size()
+		if size, _, err := partStat(p); err == nil {
+			v.LogBytes += size
 		}
 	}
 }
@@ -541,11 +580,16 @@ func (a *API) deleteArchive(w http.ResponseWriter, r *http.Request) {
 	}
 	removed := 0
 	if r.URL.Query().Get("logs") == "1" {
+		var zipped []string
 		for _, p := range e.logParts() {
-			if removePart(p) == nil {
+			if _, _, ok := splitZipPart(p); ok {
+				zipped = append(zipped, p)
+			} else if removePart(p) == nil {
 				removed++
 			}
 		}
+		removed += removeZipped(zipped)
+		a.m.lx.deleteSession(e.ID)
 	}
 	a.m.arch.mu.Lock()
 	delete(a.m.arch.entries, e.ID)

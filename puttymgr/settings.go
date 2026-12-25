@@ -76,10 +76,9 @@ func settingDefs() []SettingDef {
 			Help: "Older files of the session are deleted beyond this; 0 = unlimited."},
 		{Key: "log_session_max_mb", Group: "Logs", Type: "int", Label: "Log limit per session", Default: d.LogSessionMaxMB, Min: ip(0), Max: ip(1 << 20), Unit: "MB",
 			Help: "Disk space one session's logs may use. Beyond it the oldest parts are deleted, except the first (login and context), so one noisy session cannot push out the others; 0 = unlimited."},
-		{Key: "log_max_age_days", Group: "Logs", Type: "int", Label: "Delete logs older than", Default: d.LogMaxAgeDays, Min: ip(0), Max: ip(36500), Unit: "days",
-			Help: "0 = keep forever."},
-		{Key: "log_max_total_mb", Group: "Logs", Type: "int", Label: "Total log size limit", Default: d.LogMaxTotalMB, Min: ip(0), Max: ip(1 << 20), Unit: "MB",
-			Help: "When the log directory grows beyond this, the oldest files are deleted; 0 = unlimited."},
+		{Key: "log_index_period", Group: "Logs", Type: "enum", Label: "Search index database per", Default: d.LogIndexPeriod,
+			Enum: []string{"month", "year"}, EnumText: []string{"Month", "Year"},
+			Help: "Finished logs are indexed for fast full-text search in log\\index\\logs-YYYY-MM.db (or logs-YYYY.db). A change applies to newly indexed logs. Finished logs of past months are merged into log\\archive\\logs-YYYY-MM.zip; logs, zips and index are kept forever."},
 
 		// Agent
 		{Key: "output_buffer_mb", Group: "Agent", Type: "int", Label: "In-memory output buffer", Default: d.OutputBufferMB, Min: ip(1), Max: ip(512), Unit: "MB",
@@ -329,8 +328,11 @@ func (m *Manager) applyConfig(old, nc *Config) {
 			s.mu.Unlock()
 		}
 	}
-	if old.LogMaxAgeDays != nc.LogMaxAgeDays || old.LogMaxTotalMB != nc.LogMaxTotalMB || old.LogKeepFiles != nc.LogKeepFiles || old.LogSessionMaxMB != nc.LogSessionMaxMB {
+	if old.LogKeepFiles != nc.LogKeepFiles || old.LogSessionMaxMB != nc.LogSessionMaxMB {
 		go m.logCleanup()
+	}
+	if old.LogDir != nc.LogDir {
+		m.lx.poke()
 	}
 	if tray != nil {
 		tray.refreshAsync()

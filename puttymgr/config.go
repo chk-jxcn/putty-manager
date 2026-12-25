@@ -65,8 +65,7 @@ type Config struct {
 	LogCompress     bool   `json:"log_compress"`       // gzip rotated / finished log files
 	LogKeepFiles    int    `json:"log_keep_files"`     // rotated files kept per session; 0 = unlimited
 	LogSessionMaxMB int    `json:"log_session_max_mb"` // per-session log limit on disk; 0 = unlimited
-	LogMaxAgeDays   int    `json:"log_max_age_days"`   // delete log files older than this; 0 = never
-	LogMaxTotalMB   int    `json:"log_max_total_mb"`   // delete oldest files above this total; 0 = unlimited
+	LogIndexPeriod  string `json:"log_index_period"`   // full-text index: one database per "month" or "year"
 }
 
 func defaultConfig() *Config {
@@ -95,8 +94,7 @@ func defaultConfig() *Config {
 		LogCompress:               true,
 		LogKeepFiles:              0,
 		LogSessionMaxMB:           500,
-		LogMaxAgeDays:             30,
-		LogMaxTotalMB:             2048,
+		LogIndexPeriod:            "month",
 	}
 }
 

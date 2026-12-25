@@ -1013,7 +1013,9 @@ async function searchArchive(offset) {
     archMatched = r.matched;
     renderPager();
     $('aSum').textContent = `${r.matched} of ${r.total} archived sessions` +
-      (r.scanned_bytes ? ` · searched ${kb(r.scanned_bytes)} of logs in ${(r.elapsed_ms / 1000).toFixed(1)} s` : '') +
+      (r.indexed_files ? ` · ${r.indexed_files} log file(s) from the search index` : '') +
+      (r.scanned_bytes ? ` · scanned ${kb(r.scanned_bytes)} of logs` : '') +
+      ($('aText').value.trim() ? ` in ${(r.elapsed_ms / 1000).toFixed(1)} s` : '') +
       (r.partial ? ' — log search stopped early, narrow the filters' : '');
     renderArchive();
   } catch (e) { $('aErr').textContent = e.message; $('aSum').textContent = ''; }

@@ -11,6 +11,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -37,13 +38,16 @@ type idxEntry struct {
 func idxFor(part string) string { return strings.TrimSuffix(part, ".gz") + ".idx" }
 
 func removePart(p string) error {
+	if _, _, ok := splitZipPart(p); ok {
+		return errors.New("part is in a monthly zip")
+	}
 	err := os.Remove(p)
 	os.Remove(idxFor(p))
 	return err
 }
 
 func readIdx(part string) []idxEntry {
-	f, err := os.Open(idxFor(part))
+	f, err := idxReader(part)
 	if err != nil {
 		return nil
 	}
@@ -134,19 +138,19 @@ func writeParts(w io.Writer, parts []string, from, to time.Time) error {
 		return nil
 	}
 	for _, p := range parts {
-		st, err := os.Stat(p)
+		_, mod, err := partStat(p)
 		if err != nil {
 			continue
 		}
 		idx := readIdx(p)
-		if len(idx) > 0 && ((!to.IsZero() && idx[0].t.After(to)) || (!from.IsZero() && st.ModTime().Before(from))) {
+		if len(idx) > 0 && ((!to.IsZero() && idx[0].t.After(to)) || (!from.IsZero() && mod.Before(from))) {
 			continue
 		}
 		data, err := readPart(p)
 		if err != nil {
 			continue
 		}
-		if _, err := w.Write(sliceByTime(data, idx, st.ModTime(), from, to)); err != nil {
+		if _, err := w.Write(sliceByTime(data, idx, mod, from, to)); err != nil {
 			return err
 		}
 	}
@@ -165,7 +169,7 @@ func enforceSessionCap(sets []logSetRef, active string, capBytes int64) int {
 	}
 	var parts []string
 	for _, r := range sets {
-		parts = append(parts, setParts(r.Dir, r.Base)...)
+		parts = append(parts, looseParts(r.Dir, r.Base)...)
 	}
 	sizes := make([]int64, len(parts))
 	var total int64
@@ -315,6 +319,36 @@ func searchLogs(parts [][]string, q string, from, to time.Time, deadline time.Ti
 	close(ch)
 	wg.Wait()
 	return hits, scanned, partial
+}
+
+// dirCache holds log folder listings for the duration of one request.
+type dirCache map[string][]os.DirEntry
+
+func (c dirCache) list(dir string) []os.DirEntry {
+	k := strings.ToLower(filepath.Clean(dir))
+	if e, ok := c[k]; ok {
+		return e
+	}
+	e, _ := os.ReadDir(dir)
+	c[k] = e
+	return e
+}
+
+// partsOfCached is partsOf reading each folder once (via c).
+func partsOfCached(sets []logSetRef, c dirCache) []string {
+	var out []string
+	for _, r := range sets {
+		ents := c.list(r.Dir)
+		out = append(out, mergeZipped(r.Dir, r.Base, loosePartsIn(ents, r.Dir, r.Base))...)
+		active := r.Base + ".log"
+		for _, e := range ents {
+			if e.Name() == active {
+				out = append(out, filepath.Join(r.Dir, active))
+				break
+			}
+		}
+	}
+	return out
 }
 
 // partsForSearch: rotated parts plus the active file of every set.

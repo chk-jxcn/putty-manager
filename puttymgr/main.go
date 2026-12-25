@@ -120,6 +120,7 @@ func serve(args []string) {
 		log.Fatal(err)
 	}
 	go m.logJanitor()
+	go m.logIndexer()
 	go m.archiveJanitor()
 	go m.reaper()
 	api := &API{m: m}

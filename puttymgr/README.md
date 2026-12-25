@@ -72,7 +72,7 @@ puttymgr.exe serve        # 前台运行（调试用，输出打印在终端）
 - 窗口已关闭（exited）的会话不再出现在左侧列表，自动进入归档。点击顶部 **Archive** 按钮查看全部历史会话。
 - 可按 **关键字**（ID、名称、主机、用户、标题）、**主机 / IP**、**时间范围**（精确到分钟）和 **日志内容** 搜索；日志搜索列出匹配的行（高亮）和写入时间，点击时间打开该时刻前 1 分钟到后 5 分钟的日志；设置了时间范围时，Log 按钮只打开该时间段。
 - 每行可 **↻ Reconnect**（用原来的参数重新打开窗口，会话 ID 不变，旧日志会接在一起）、**Log**（在新标签页查看完整日志）、**Delete**（删除归档记录，可选同时删除日志文件），以及该会话的 agent 控制开关。
-- 归档保存在配置文件夹的 `archive\`，管理器重启后仍在；默认保留 180 天（设置 `archive_keep_days`），日志文件按日志保留设置清理。管理器没运行时关掉的窗口也会进归档（下次启动时补记）。
+- 归档保存在配置文件夹的 `archive\`，管理器重启后仍在；默认保留 180 天（设置 `archive_keep_days`）。日志文件不再自动删除（见下面的「月度归档」）。管理器没运行时关掉的窗口也会进归档（下次启动时补记）。
 - 密码只在内存中：管理器重启后再从归档重连，需要在终端里输入密码（或 API 传 `password`）。
 - Agent：`search_archive`、`read_archived_log`、`reconnect_session`（可用归档 ID）；命令行 `puttymgr archive [关键字] --host --from --to --text`。删除归档和修改归档开关只能由你在 Web 上操作。
 
@@ -129,19 +129,26 @@ Web UI 右上角 **Settings**，或 Agent 通过 `GET/PATCH /api/settings`、MCP
 | 分组 | 设置 |
 |------|------|
 | General | `putty_path`、`default_desktop`（默认 2，-1 = 当前桌面）、`hostkey_policy`、`keep_exited_seconds`、`remember_passwords`、`autostart` |
-| Logs | `log_enabled`、`log_dir`、`log_rotate_mb`（默认 10）、`log_rotate_daily`（默认开）、`log_compress`（默认开，gzip）、`log_keep_files`、`log_max_age_days`（默认 30）、`log_max_total_mb`（默认 2048） |
+| Logs | `log_enabled`、`log_dir`、`log_rotate_mb`（默认 10）、`log_rotate_daily`（默认开）、`log_compress`（默认开，gzip）、`log_keep_files`、`log_session_max_mb`（默认 500）、`log_index_period`（全文索引按 `month` 或 `year` 分库，默认 month） |
 | Agent | `output_buffer_mb`、`exec_prompt`、`exec_timeout_ms`、`exec_idle_ms`、`consent_timeout_seconds`、`review_timeout_seconds`、`reviewer_idle_seconds`、`human_review_timeout_seconds` |
 | Network & security | `listen`、`link_port`（这两项需重启管理器，Web 里有「Restart manager now」按钮，或 `POST /api/restart`）、API token（Agent 用）、web token（你用，Agent 看不到） |
 
 除 `listen`/`link_port` 外都立即生效。修改 `log_dir` 后，正在写的日志马上切到新目录。
 
-**大小控制**：除了按大小/每天轮转、gzip 压缩、保留天数和总大小上限外，还有**单个会话上限** `log_session_max_mb`（默认 500 MB，按磁盘占用计算）：超过后删除该会话最旧的分段，但始终保留第一段（登录和开头的上下文），这样一个刷屏的会话不会把其它会话的历史挤掉；当前写入的文件最多到上限的一半就会轮转。
+**大小控制**：除了按大小/每天轮转和 gzip 压缩外，还有**单个会话上限** `log_session_max_mb`（默认 500 MB，按磁盘占用计算）：超过后删除该会话最旧的分段，但始终保留第一段（登录和开头的上下文），这样一个刷屏的会话不会把其它会话的历史挤掉；当前写入的文件最多到上限的一半就会轮转。
 
 **时间索引**：每个日志分段旁边有一个很小的 `.idx` 文件（每 10 秒或每 64 KB 记录一次「时间 → 位置」）。因此可以只读取某个时间段的日志（`/log?from=2026-12-15 14:00&to=2026-12-15 14:10`），日志搜索的每条结果都带时间，按时间筛选也能精确到行（精度约 10 秒）。
 
-**日志搜索**：先在原始字节里粗筛，只清理命中行的转义码，并用多核并行解压；实测约 250 MB 原始日志 0.3 秒搜完。
+**全文索引**：结束的日志分段（轮转后，或会话结束时）会在后台写入 SQLite 全文索引（FTS5，trigram），放在 `<log_dir>\index\logs-YYYY-MM.db`（设置 `log_index_period` 为 year 时是 `logs-YYYY.db`）。数据库里只有日志内容（去掉转义码的行、所属会话、时间），没有别的数据。
+- 按子串匹配，不区分大小写，3 个字符以上走索引（IP 片段、单词的一部分、中文都能搜到）；1~2 个字符的搜索和还没进索引的分段（例如正在写的当天日志）照旧直接扫描文件，所以结果和不用索引时完全一样。
+- 索引只是加速：数据库不存在、损坏或打不开时管理器照常启动，搜索改为扫描文件；删掉 `index\` 文件夹后会在后台自动重建。
+- 过去月份的数据库会合并索引段、压缩体积；数据库永久保留。
 
-**日志文件**：`<时间>_<会话ID>_<主机>.log` 是正在写的文件；轮转后变成 `.001.log.gz`、`.002.log.gz`…，会话结束（窗口关闭）时当前文件也会压缩。`GET /api/sessions/{id}/log` 和「Save output」会把所有分段解压后按顺序拼起来；`GET /api/sessions/{id}` 的 `log_files` 列出全部文件。管理器启动时会压缩上次遗留的未压缩日志，并按保留天数和总大小清理（只处理符合命名规则的文件，`saved\` 目录不动）。
+**日志搜索**（没有索引的部分）：先在原始字节里粗筛，只清理命中行的转义码，并用多核并行解压；实测约 250 MB 原始日志 0.3 秒搜完。
+
+**月度归档**：日志不再按天数或总大小删除。上个月及更早结束的日志分段（连同 `.idx`）每小时检查一次，合并进 `<log_dir>\archive\logs-YYYY-MM.zip`，然后删除散落的文件。查看、下载、搜索、重连后接着写都直接读 zip 里的内容，不需要解压。zip 永久保留；在 Web 上删除归档并选择同时删除日志时，会从 zip 和索引里一起删掉。
+
+**日志文件**：`<时间>_<会话ID>_<主机>.log` 是正在写的文件；轮转后变成 `.001.log.gz`、`.002.log.gz`…，会话结束（窗口关闭）时当前文件也会压缩。`GET /api/sessions/{id}/log` 和「Save output」会把所有分段解压后按顺序拼起来；`GET /api/sessions/{id}` 的 `log_files` 列出全部文件。管理器启动时会压缩上次遗留的未压缩日志（只处理符合命名规则的文件，`saved\` 目录不动）。
 
 ## 重新连接
 

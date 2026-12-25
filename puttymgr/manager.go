@@ -37,6 +37,7 @@ type Manager struct {
 	nextID   int
 	launches map[string]*pendingLaunch
 	arch     archiveStore
+	lx       *logIndex // full-text index of the logs (logfts.go)
 
 	evMu       sync.Mutex
 	subs       map[chan Event]struct{}
@@ -55,6 +56,7 @@ func NewManager(cfg *Config) *Manager {
 		subs:        map[chan Event]struct{}{},
 		outThrottle: map[string]time.Time{},
 		nextID:      1,
+		lx:          newLogIndex(),
 	}
 	m.cfgPtr.Store(cfg)
 	m.loadState()

@@ -156,6 +156,7 @@ func (s *Session) logRotateLocked() {
 		if compress {
 			gzipFile(part)
 		}
+		s.mgr.lx.poke()
 		if keep > 0 {
 			enforceKeep(dir, base, keep)
 		}
@@ -184,10 +185,49 @@ func (s *Session) LogParts() []string {
 	return s.logPartsLocked()
 }
 
-// setParts returns the rotated parts of one set ordered by sequence,
-// preferring the .gz when both exist (mid-compression).
+// setParts returns the rotated parts of one set ordered by sequence:
+// loose files and those merged into the monthly zips (logzip.go).
 func setParts(dir, base string) []string {
+	return mergeZipped(dir, base, looseParts(dir, base))
+}
+
+// mergeZipped adds a set's zipped parts to its loose ones, by sequence.
+func mergeZipped(dir, base string, loose []string) []string {
+	zipped := zippedParts(dir, base)
+	if len(zipped) == 0 {
+		return loose
+	}
+	bySeq := map[int]string{}
+	for _, z := range zipped {
+		bySeq[z.seq] = z.path
+	}
+	for _, p := range loose { // a loose copy wins (mid-merge)
+		if m := logNameRe.FindStringSubmatch(filepath.Base(p)); m != nil {
+			n, _ := strconv.Atoi(m[2])
+			bySeq[n] = p
+		}
+	}
+	seqs := make([]int, 0, len(bySeq))
+	for n := range bySeq {
+		seqs = append(seqs, n)
+	}
+	sort.Ints(seqs)
+	out := make([]string, 0, len(seqs))
+	for _, n := range seqs {
+		out = append(out, bySeq[n])
+	}
+	return out
+}
+
+// looseParts returns the rotated parts of one set that are loose files,
+// ordered by sequence, preferring the .gz when both exist
+// (mid-compression).
+func looseParts(dir, base string) []string {
 	ents, _ := os.ReadDir(dir)
+	return loosePartsIn(ents, dir, base)
+}
+
+func loosePartsIn(ents []os.DirEntry, dir, base string) []string {
 	bySeq := map[int]string{}
 	for _, e := range ents {
 		m := logNameRe.FindStringSubmatch(e.Name())
@@ -245,20 +285,11 @@ func (s *Session) ReadLog() ([]byte, error) {
 }
 
 func copyLogFile(w io.Writer, p string) error {
-	f, err := os.Open(p)
+	r, err := openPart(p)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	var r io.Reader = f
-	if strings.HasSuffix(p, ".gz") {
-		gz, err := gzip.NewReader(f)
-		if err != nil {
-			return err
-		}
-		defer gz.Close()
-		r = gz
-	}
+	defer r.Close()
 	_, err = io.Copy(w, r)
 	return err
 }
@@ -307,9 +338,10 @@ func gzipFile(path string) error {
 	return os.Remove(path)
 }
 
-// enforceKeep deletes the oldest rotated parts of a set beyond keep.
+// enforceKeep deletes the oldest loose rotated parts of a set beyond
+// keep (merged ones are kept for good).
 func enforceKeep(dir, base string, keep int) {
-	parts := setParts(dir, base)
+	parts := looseParts(dir, base)
 	for len(parts) > keep {
 		removePart(parts[0])
 		parts = parts[1:]
@@ -397,71 +429,26 @@ type logFileInfo struct {
 	mod  time.Time
 }
 
-// logCleanup applies log_max_age_days and log_max_total_mb to the log
-// directory. Only files following the manager's naming are touched and
-// active files are never deleted.
+// logCleanup removes time index files whose log part is gone. Logs
+// themselves are never deleted by age or total size: finished ones are
+// merged into the monthly zips (logzip.go) and kept.
 func (m *Manager) logCleanup() {
 	cfg := m.conf()
 	ents, err := os.ReadDir(cfg.LogDir)
 	if err != nil {
 		return
 	}
-	active := m.activeLogPaths()
-	var files []logFileInfo
-	var total int64
-	for _, e := range ents {
-		if e.IsDir() || logNameRe.FindStringSubmatch(e.Name()) == nil {
-			continue
-		}
-		st, err := e.Info()
-		if err != nil {
-			continue
-		}
-		p := filepath.Join(cfg.LogDir, e.Name())
-		total += st.Size()
-		if active[strings.ToLower(filepath.Clean(p))] {
-			continue
-		}
-		files = append(files, logFileInfo{p, st.Size(), st.ModTime()})
-	}
-	sort.Slice(files, func(i, j int) bool { return files[i].mod.Before(files[j].mod) })
-	removed := 0
-	if cfg.LogMaxAgeDays > 0 {
-		cut := time.Now().AddDate(0, 0, -cfg.LogMaxAgeDays)
-		kept := files[:0]
-		for _, f := range files {
-			if f.mod.Before(cut) && removePart(f.path) == nil {
-				total -= f.size
-				removed++
-				continue
-			}
-			kept = append(kept, f)
-		}
-		files = kept
-	}
-	if cfg.LogMaxTotalMB > 0 {
-		limit := int64(cfg.LogMaxTotalMB) << 20
-		for len(files) > 0 && total > limit {
-			if removePart(files[0].path) == nil {
-				total -= files[0].size
-				removed++
-			}
-			files = files[1:]
-		}
-	}
-	// Index files whose log part is gone.
 	for _, e := range ents {
 		n := e.Name()
 		if !strings.HasSuffix(n, ".idx") {
 			continue
 		}
 		base := filepath.Join(cfg.LogDir, strings.TrimSuffix(n, ".idx"))
-		if !fileExists(base) && !fileExists(base+".gz") {
-			os.Remove(base + ".idx")
+		if !fileExists(base) && !fileExists(base+".gz") && !fileExists(base+".gz.tmp") {
+			if st, err := e.Info(); err == nil && time.Since(st.ModTime()) > time.Hour {
+				os.Remove(base + ".idx")
+			}
 		}
-	}
-	if removed > 0 {
-		m.logf("log cleanup: removed %d old file(s)", removed)
 	}
 }
 
@@ -469,6 +456,10 @@ func (m *Manager) logCleanup() {
 func (m *Manager) logJanitor() {
 	m.compressLeftovers()
 	m.logCleanup()
+	go func() {
+		time.Sleep(time.Minute) // let leftovers be compressed first
+		m.mergeOldLogs(m.conf().LogDir)
+	}()
 	tick := time.NewTicker(time.Minute)
 	n := 0
 	for range tick.C {
@@ -485,6 +476,9 @@ func (m *Manager) logJanitor() {
 		}
 		if n++; n%60 == 0 {
 			m.logCleanup()
+			if m.mergeOldLogs(cfg.LogDir) > 0 {
+				m.lx.poke()
+			}
 		}
 	}
 }
@@ -508,5 +502,7 @@ func (m *Manager) LogStats() map[string]any {
 			}
 		}
 	}
-	return map[string]any{"dir": cfg.LogDir, "files": files, "compressed": gz, "bytes": total}
+	zips, zbytes := zipStats(cfg.LogDir)
+	return map[string]any{"dir": cfg.LogDir, "files": files, "compressed": gz, "bytes": total,
+		"archives": zips, "archive_bytes": zbytes, "index": m.lx.stats()}
 }

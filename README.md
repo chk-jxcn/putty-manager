@@ -28,7 +28,8 @@ Each PuTTY window registers with `puttymgr.exe`. The manager offers a **web UI**
 
 **Logs**
 - Every session is logged, rotated by size and by day, and gzip-compressed.
-- Logs have a per-session size limit and a retention period.
+- Logs have a per-session size limit; finished logs of past months are merged into one zip per month and kept.
+- A full-text index (SQLite FTS5, one database per month or year) makes log searches fast; without it, searches scan the logs and give the same results.
 - A time index lets you read "the log between 14:00 and 14:10", and search results come with timestamps.
 
 **File transfer (ZMODEM)**
