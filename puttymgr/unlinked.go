@@ -9,20 +9,44 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 )
 
 var (
-	procEnumWindows              = user32.NewProc("EnumWindows")
-	procGetClassNameW            = user32.NewProc("GetClassNameW")
-	procGetWindowTextW           = user32.NewProc("GetWindowTextW")
-	procGetWindowThreadProcessId = user32.NewProc("GetWindowThreadProcessId")
-	procIsWindowVisible          = user32.NewProc("IsWindowVisible")
-	procOpenProcess              = kernel32.NewProc("OpenProcess")
+	procEnumWindows                = user32.NewProc("EnumWindows")
+	procGetClassNameW              = user32.NewProc("GetClassNameW")
+	procGetWindowTextW             = user32.NewProc("GetWindowTextW")
+	procGetWindowThreadProcessId   = user32.NewProc("GetWindowThreadProcessId")
+	procIsWindowVisible            = user32.NewProc("IsWindowVisible")
+	procOpenProcess                = kernel32.NewProc("OpenProcess")
 	procQueryFullProcessImageNameW = kernel32.NewProc("QueryFullProcessImageNameW")
-	procCloseHandle              = kernel32.NewProc("CloseHandle")
+	procCloseHandle                = kernel32.NewProc("CloseHandle")
 )
+
+// The EnumWindows callback is created once: Go never frees callbacks and
+// a process can only have about 2000, so one per call would eventually
+// crash the manager. enumMu serializes the calls that share it.
+var (
+	enumMu   sync.Mutex
+	enumOut  []uintptr
+	enumProc = syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
+		enumOut = append(enumOut, hwnd)
+		return 1
+	})
+)
+
+// topWindows returns the handles of all top-level windows.
+func topWindows() []uintptr {
+	enumMu.Lock()
+	defer enumMu.Unlock()
+	enumOut = nil
+	procEnumWindows.Call(enumProc, 0)
+	out := enumOut
+	enumOut = nil
+	return out
+}
 
 type UnlinkedWindow struct {
 	PID     int    `json:"pid"`
@@ -55,28 +79,26 @@ func (m *Manager) UnlinkedWindows() []UnlinkedWindow {
 		}
 	}
 	var out []UnlinkedWindow
-	cb := syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
+	for _, hwnd := range topWindows() {
 		cls := make([]uint16, 64)
 		procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&cls[0])), uintptr(len(cls)))
 		if syscall.UTF16ToString(cls) != "PuTTY" {
-			return 1
+			continue
 		}
 		if v, _, _ := procIsWindowVisible.Call(hwnd); v == 0 {
-			return 1
+			continue
 		}
 		var pid uint32
 		procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
 		if linked[int(pid)] {
-			return 1
+			continue
 		}
 		title := make([]uint16, 512)
 		procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&title[0])), uintptr(len(title)))
 		exe := processExe(pid)
 		out = append(out, UnlinkedWindow{PID: int(pid), HWND: uint64(hwnd), Title: syscall.UTF16ToString(title), Exe: exe,
 			Current: exe != "" && strings.EqualFold(filepath.Clean(exe), filepath.Clean(m.conf().PuttyPath))})
-		return 1
-	})
-	procEnumWindows.Call(cb, 0)
+	}
 	return out
 }
 
