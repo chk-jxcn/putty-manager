@@ -171,6 +171,57 @@ func startBackground(base string, notify bool) error {
 	return fmt.Errorf("manager did not start; see %s", filepath.Join(configDir(), "manager.log"))
 }
 
+// Logon start (the Run key runs "start --boot"). Right after boot the
+// manager has been seen dying in the Go runtime while Windows was still
+// busy, so a manager that exits with an error in its first bootSettle is
+// started again, bootTries times at most, with growing pauses. A clean
+// exit (stopped, restarted, another manager already running) or a
+// manager that has run for bootSettle ends this process.
+const (
+	bootTries  = 5
+	bootSettle = 2 * time.Minute
+	bootPause  = 5 * time.Second
+)
+
+func bootStart(base string) {
+	goBackground() // no console window; log to manager.log
+	exe, err := os.Executable()
+	if err != nil {
+		log.Printf("autostart: %v", err)
+		return
+	}
+	const detachedProcess = 0x00000008
+	pause := bootPause
+	for try := 1; ; try++ {
+		if managerRunning(base) {
+			return
+		}
+		cmd, err := startDetached(exe, append(configArgs(), "serve", "--background"), detachedProcess)
+		if err != nil {
+			log.Printf("autostart: start manager: %v (attempt %d of %d)", err, try, bootTries)
+		} else {
+			done := make(chan struct{})
+			go func() { cmd.Wait(); close(done) }()
+			select {
+			case <-done:
+				code := cmd.ProcessState.ExitCode()
+				if code == 0 {
+					return
+				}
+				log.Printf("autostart: manager (pid %d) exited with code %d (attempt %d of %d)", cmd.Process.Pid, code, try, bootTries)
+			case <-time.After(bootSettle):
+				return
+			}
+		}
+		if try == bootTries {
+			log.Printf("autostart: giving up; start it with \"puttymgr start\"")
+			return
+		}
+		time.Sleep(pause)
+		pause *= 2
+	}
+}
+
 func orDefault(s, d string) string {
 	if s == "" {
 		return d
@@ -273,7 +324,8 @@ func printJSON(data []byte) {
 const cliUsage = `puttymgr - PuTTY window manager for humans and agents
 
   puttymgr [--config DIR] <command> ...  config folder (default: <folder of puttymgr.exe>\..\config)
-  puttymgr start [--open]                start the manager in the background (tray icon)
+  puttymgr start [--open] [--boot]       start the manager in the background (tray icon);
+                                         --boot (used at logon) starts it again if it dies early
   puttymgr stop | restart                stop / restart it (PuTTY windows stay open)
   puttymgr autostart [on|off]            start with Windows (HKCU Run key)
   puttymgr serve [--listen 127.0.0.1:8765] [--putty C:\path\putty.exe]
@@ -316,7 +368,7 @@ func runCLI(cmd string, args []string) error {
 	if err != nil {
 		return err
 	}
-	bools := map[string]bool{"no-overwrite": true, "all": true, "force": true, "open": true, "activate": true, "wait": true, "exit-code": true, "screen": true, "raw": true, "json": true}
+	bools := map[string]bool{"no-overwrite": true, "all": true, "force": true, "open": true, "activate": true, "wait": true, "exit-code": true, "screen": true, "raw": true, "json": true, "boot": true}
 	opts, pos := parseOpts(args, bools)
 	need := func(n int, usage string) error {
 		if len(pos) < n {
@@ -328,6 +380,10 @@ func runCLI(cmd string, args []string) error {
 
 	switch cmd {
 	case "start":
+		if opts["boot"] == "true" {
+			bootStart(c.base)
+			return nil
+		}
 		if managerRunning(c.base) {
 			fmt.Printf("already running: %s\n", c.base)
 		} else {

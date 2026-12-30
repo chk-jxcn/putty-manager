@@ -39,6 +39,8 @@ puttymgr.exe mcp-config   # 打印给 Claude Code 等 Agent 用的 MCP 配置
 puttymgr.exe serve        # 前台运行（调试用，输出打印在终端）
 ```
 
+开机自动启动写入的命令是 `puttymgr.exe start --boot`：刚开机时系统很忙，管理器偶尔会在启动阶段异常退出，`--boot` 会在它头 2 分钟内出错退出时重新启动（最多 5 次，间隔 5/10/20/40 秒，记录在 `manager.log` 里以 `autostart:` 开头的行），正常运行 2 分钟、被 stop/restart 或已有管理器在运行时就结束，不会常驻。
+
 在资源管理器里**双击 `puttymgr.exe`** 也可以：没在运行就后台启动，已在运行就直接打开 Web 管理器。
 
 界面（Web UI、托盘菜单）只有英文。

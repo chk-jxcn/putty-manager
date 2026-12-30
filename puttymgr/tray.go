@@ -588,9 +588,9 @@ func setClipboard(hwnd uintptr, s string) bool {
 func autostartCommand() string {
 	exe, _ := os.Executable()
 	if configDirFlag != "" {
-		return fmt.Sprintf(`"%s" --config "%s" serve --background`, exe, configDirFlag)
+		return fmt.Sprintf(`"%s" --config "%s" start --boot`, exe, configDirFlag)
 	}
-	return fmt.Sprintf(`"%s" serve --background`, exe)
+	return fmt.Sprintf(`"%s" start --boot`, exe)
 }
 
 func autostartEnabled() bool {
