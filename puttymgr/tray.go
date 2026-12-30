@@ -56,6 +56,7 @@ var (
 	procGetModuleHandleW      = kernel32.NewProc("GetModuleHandleW")
 	procGetConsoleProcessList = kernel32.NewProc("GetConsoleProcessList")
 	procFreeConsole           = kernel32.NewProc("FreeConsole")
+	procSetStdHandle          = kernel32.NewProc("SetStdHandle")
 
 	procRegSetValueExW = advapi.NewProc("RegSetValueExW")
 	procRegDeleteValue = advapi.NewProc("RegDeleteValueW")
@@ -655,8 +656,13 @@ func goBackground() {
 
 // captureCrashes appends the stack trace of a fatal panic or runtime
 // error (e.g. concurrent map access) to <config>\crash.log, whatever
-// stderr is connected to.
-func captureCrashes() {
+// stderr is connected to. In the background (no console) the process's
+// stderr itself goes to crash.log: the runtime prints some details, such
+// as the Windows error code of a failed call, only to stderr before the
+// fatal error, and they would be lost otherwise.
+var crashFile *os.File
+
+func captureCrashes(background bool) {
 	path := filepath.Join(configDir(), "crash.log")
 	os.MkdirAll(configDir(), 0o700)
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -665,6 +671,15 @@ func captureCrashes() {
 		return
 	}
 	fmt.Fprintf(f, "=== %s manager started (pid %d)\n", time.Now().Format("2006-01-02 15:04:05"), os.Getpid())
+	if background {
+		const stdErrorHandle = ^uintptr(11) // STD_ERROR_HANDLE (-12)
+		r, _, err := procSetStdHandle.Call(stdErrorHandle, f.Fd())
+		if r != 0 {
+			crashFile = f // the runtime writes to it until the process ends
+			return
+		}
+		log.Printf("crash log: SetStdHandle: %v", err)
+	}
 	if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
 		log.Printf("crash log: %v", err)
 	}
